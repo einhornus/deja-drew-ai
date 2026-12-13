@@ -44,6 +44,12 @@ from skimage.morphology import skeletonize
 
 @dataclass(frozen=True)
 class DrawingStyle:
+    """Target look for normalization; the fields of normalization.json.
+
+    `measure` fills in `stroke_width`, `line_values` and `wash_values` from a
+    reference drawing; the other fields are tuning knobs with safe defaults.
+    """
+
     # Paper.
     bg: float = 1.0
     ink_threshold: float = 0.06
@@ -105,15 +111,8 @@ def _load(path: Path, monochrome: bool = True) -> np.ndarray | None:
     return gray.astype(np.float32) / np.float32(255.0)
 
 
-def _save(img: np.ndarray, path: Path) -> None:
-    unit = (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
-    if unit.ndim == 2:
-        Image.fromarray(unit, mode="L").convert("RGB").save(path, "PNG")
-    else:
-        Image.fromarray(unit, mode="RGB").save(path, "PNG")
-
-
 def _luma(rgb: np.ndarray) -> np.ndarray:
+    """Luminance of an (h, w, 3) RGB array."""
     return (rgb @ _LUMA).astype(np.float32)
 
 
@@ -296,6 +295,8 @@ def split_layers(g: np.ndarray, style: DrawingStyle, scale: float) -> tuple[np.n
 
 @dataclass
 class LineStats:
+    """Measured line layer: effective stroke width, core darkness quantiles, local coverage."""
+
     width_px: float          # effective stroke width in image px
     core_q: np.ndarray       # core darkness at style.line_quantiles
     coverage: np.ndarray     # local stroke coverage, 0..1
@@ -303,6 +304,7 @@ class LineStats:
 
 def line_stats(line: np.ndarray, style: DrawingStyle, scale: float) -> LineStats | None:
     # Half-maximum stroke mask, so width does not depend on darkness.
+    """Stroke width and core darkness of the line layer, or None when it has too few strokes."""
     peak = cv2.dilate(line, _disk(max(1, int(round(2.0 * scale)))))
     stroke = (line > style.line_threshold) & (line >= 0.5 * peak)
     skel = skeletonize(stroke)
@@ -334,6 +336,7 @@ def line_stats(line: np.ndarray, style: DrawingStyle, scale: float) -> LineStats
 
 
 def wash_stats(wash: np.ndarray, style: DrawingStyle, scale: float):
+    """Wash darkness quantiles (or None) and the share of the picture the wash covers."""
     mask = wash > style.wash_threshold
     coverage = float(mask.mean())
     if not mask.any():
@@ -480,25 +483,6 @@ def _restyle(g: np.ndarray, style: DrawingStyle) -> tuple[np.ndarray, dict]:
     return np.clip(wash + line, 0.0, style.bg).astype(np.float32), report
 
 
-def apply(
-    path: Path,
-    style: DrawingStyle,
-    *,
-    monochrome: bool,
-    allow_invert: bool = True,
-    flatten: bool = False,
-) -> dict:
-    """Restyle the picture at `path` in place. `monochrome` comes from the style file."""
-    img = _load(path, monochrome)
-    if img is None:
-        raise OSError(f"Could not read {path}")
-    out, report = apply_array(
-        img, style, monochrome=monochrome, allow_invert=allow_invert, flatten=flatten
-    )
-    _save(out, path)
-    return report
-
-
 # --- Style measurement ------------------------------------------------------
 
 def measure(path: Path, base: DrawingStyle | None = None) -> DrawingStyle:
@@ -540,3 +524,52 @@ def average(styles: Sequence[DrawingStyle]) -> DrawingStyle:
         line_values=tuple(round(float(v), 3) for v in np.mean([s.line_values for s in styles], axis=0)),
         wash_values=tuple(round(float(v), 3) for v in np.mean([s.wash_values for s in styles], axis=0)),
     )
+
+
+# --- In-memory helpers used by the MCP server ---------------------------------
+
+def apply_image(img: Image.Image, style: DrawingStyle, *, monochrome: bool) -> Image.Image:
+    """Restyle a PIL image and return the result as RGB."""
+    rgb = np.asarray(img.convert("RGB")).astype(np.float32) / np.float32(255.0)
+    out, _ = apply_array(_luma(rgb) if monochrome else rgb, style, monochrome=monochrome)
+    unit = (np.clip(out, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+    return Image.fromarray(unit).convert("RGB")
+
+
+def guess_monochrome(path: Path) -> bool:
+    """True when almost no pixel carries visible colour."""
+    rgb = _load(path, monochrome=False)
+    if rgb is None:
+        raise OSError(f"Could not read {path}")
+    chroma = rgb.max(axis=-1) - rgb.min(axis=-1)
+    return float(np.percentile(chroma, 99)) < 0.08
+
+
+def make_transparent(img: Image.Image, tolerance: float = 0.08, feather: int = 2) -> Image.Image:
+    """RGBA copy of `img` whose background colour is transparent.
+
+    The background is the colour of the border; only the paper connected to
+    the border is cleared, so light areas inside the subject stay opaque. In
+    a thin ring around the cleared area, the paper is un-blended from each
+    pixel (colour to alpha), so anti-aliased edges carry no halo.
+    """
+    rgb = np.asarray(img.convert("RGB")).astype(np.float32) / np.float32(255.0)
+    border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
+    paper = np.median(border, axis=0).astype(np.float32)
+    dist = np.abs(rgb - paper).max(axis=-1)
+    near = (dist < tolerance).astype(np.uint8)
+    _, labels = cv2.connectedComponents(near, connectivity=4)
+    edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    bg = np.isin(labels, edge[edge != 0]) & (near == 1)
+    size = 2 * feather + 1
+    ring = cv2.dilate(bg.astype(np.uint8), np.ones((size, size), np.uint8)).astype(bool) & ~bg
+
+    alpha = np.ones(dist.shape, np.float32)
+    alpha[bg] = 0.0
+    denom = np.maximum(np.where(rgb < paper, paper, 1.0 - paper), 1e-3)
+    soft = np.clip((np.abs(rgb - paper) / denom).max(axis=-1), 0.0, 1.0)
+    alpha[ring] = soft[ring]
+    unblended = np.clip(paper + (rgb - paper) / np.maximum(alpha, 1e-3)[..., None], 0.0, 1.0)
+    colour = np.where(ring[..., None], unblended, rgb)
+    rgba = np.dstack([colour, alpha])
+    return Image.fromarray((rgba * 255.0 + 0.5).astype(np.uint8), mode="RGBA")

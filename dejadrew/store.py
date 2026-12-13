@@ -1,0 +1,148 @@
+"""`<root>/.dejadrew/cache.sqlite`: image cache, draw log, scores and spend.
+
+    images  cache key -> raw model bytes
+    draws   one row per draw or edit call, ok or blocked, with its cost
+            (0 for a cache hit, null when OpenRouter did not report it)
+    scores  the scores the agent gave one drawn image, and whether it passed
+    spend   a view: draws and cost per target
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import time
+from pathlib import Path
+
+from .config import STATE_DIR
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS images (key TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS draws (
+    id INTEGER PRIMARY KEY, target TEXT, kind TEXT, seed INTEGER, key TEXT,
+    input_hash TEXT, prompt TEXT, instruction TEXT, time REAL, cost REAL,
+    cached INTEGER, status TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS scores (
+    id INTEGER PRIMARY KEY, target TEXT, seed INTEGER, input_hash TEXT,
+    scores TEXT, accepted INTEGER, time REAL);
+CREATE VIEW IF NOT EXISTS spend AS
+    SELECT target, COUNT(*) AS draws, SUM(cached = 0) AS billed, SUM(cost) AS cost
+    FROM draws GROUP BY target;
+"""
+
+
+def geometric_mean(scores: dict) -> float:
+    """Geometric mean of the scores; 0 when any score is 0 or there are none."""
+    values = [v["score"] for v in scores.values()]
+    if not values or any(v <= 0 for v in values):
+        return 0.0
+    return math.prod(values) ** (1.0 / len(values))
+
+
+class Store:
+    """The sqlite database in `<root>/.dejadrew/`. Use as a context manager."""
+
+    def __init__(self, root: Path):
+        folder = root / STATE_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(folder / "cache.sqlite")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(_SCHEMA)
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if exc[0] is None:
+            self.db.commit()
+        self.db.close()
+
+    # images
+    def image(self, key: str) -> bytes | None:
+        """Cached raw model bytes for `key`, or None."""
+        row = self.db.execute("SELECT data FROM images WHERE key = ?", (key,)).fetchone()
+        return row["data"] if row else None
+
+    def put_image(self, key: str, data: bytes) -> None:
+        """Cache raw model bytes under `key`."""
+        self.db.execute("INSERT OR REPLACE INTO images VALUES (?, ?)", (key, data))
+        self.db.commit()
+
+    # draws
+    def log_draw(self, target, kind, seed, key, input_hash, prompt, instruction, cost, cached, status, message=None):
+        """Append one row to `draws`."""
+        self.db.execute(
+            "INSERT INTO draws (target, kind, seed, key, input_hash, prompt, instruction, time, cost, cached,"
+            " status, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (target, kind, seed, key, input_hash, prompt, instruction, time.time(), cost, int(cached), status, message),
+        )
+        self.db.commit()
+
+    def last_draw(self, target: str) -> sqlite3.Row | None:
+        """The latest draw of `target`, whatever its status."""
+        return self.db.execute("SELECT * FROM draws WHERE target = ? ORDER BY id DESC LIMIT 1", (target,)).fetchone()
+
+    def drawn_hash(self, target: str, seed: int) -> str | None:
+        """Input hash of the latest successful draw or edit of `target` at `seed`."""
+        row = self.db.execute(
+            "SELECT input_hash FROM draws WHERE target = ? AND seed = ? AND status = 'ok' ORDER BY id DESC LIMIT 1",
+            (target, seed),
+        ).fetchone()
+        return row["input_hash"] if row else None
+
+    def draws(self, target: str) -> list[sqlite3.Row]:
+        """Every draw of `target`, oldest first."""
+        return self.db.execute("SELECT * FROM draws WHERE target = ? ORDER BY id", (target,)).fetchall()
+
+    def spend(self) -> dict:
+        """Total cost and draw counts of the whole store."""
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(draws), 0) AS draws, COALESCE(SUM(billed), 0) AS billed,"
+            " COALESCE(SUM(cost), 0) AS cost FROM spend"
+        ).fetchone()
+        unknown = self.db.execute("SELECT COUNT(*) FROM draws WHERE cached = 0 AND cost IS NULL").fetchone()[0]
+        return {"cost": round(row["cost"], 6), "draws": row["draws"], "billed_draws": row["billed"],
+                "billed_without_cost": unknown}
+
+    # scores
+    def put_scores(self, target: str, seed: int, input_hash: str, scores: dict, accepted: bool) -> None:
+        """Record the scores of one drawn image, replacing earlier scores of the same image."""
+        self.db.execute(
+            "DELETE FROM scores WHERE target = ? AND seed = ? AND input_hash = ?", (target, seed, input_hash)
+        )
+        self.db.execute(
+            "INSERT INTO scores (target, seed, input_hash, scores, accepted, time) VALUES (?, ?, ?, ?, ?, ?)",
+            (target, seed, input_hash, json.dumps(scores), int(accepted), time.time()),
+        )
+        self.db.commit()
+
+    def score(self, target: str, seed: int, input_hash: str) -> sqlite3.Row | None:
+        """The latest scores of `target` drawn at `seed` from `input_hash`, or None."""
+        return self.db.execute(
+            "SELECT * FROM scores WHERE target = ? AND seed = ? AND input_hash = ? ORDER BY id DESC LIMIT 1",
+            (target, seed, input_hash),
+        ).fetchone()
+
+    def scores(self, target: str) -> list[sqlite3.Row]:
+        """Every score row of `target`, oldest first."""
+        return self.db.execute("SELECT * FROM scores WHERE target = ? ORDER BY id", (target,)).fetchall()
+
+    def round(self, target: str) -> list[sqlite3.Row]:
+        """Scores since the last accepted one (or all): the attempts of the current round.
+
+        When the latest score is accepted, the round is that accepted attempt
+        and the ones before it.
+        """
+        rows = self.scores(target)
+        last = max((i for i, r in enumerate(rows) if r["accepted"]), default=None)
+        if last is not None and last == len(rows) - 1:
+            before = max((i for i, r in enumerate(rows[:-1]) if r["accepted"]), default=-1)
+            return rows[before + 1:]
+        return rows[(last + 1) if last is not None else 0:]
+
+    def open_round(self, target: str) -> int:
+        """Attempts scored since the last accepted one: 0 right after an accept."""
+        rows = self.scores(target)
+        last = max((i for i, r in enumerate(rows) if r["accepted"]), default=-1)
+        return len(rows) - last - 1

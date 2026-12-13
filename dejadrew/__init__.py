@@ -1,30 +1,8 @@
-"""DejaDrewAI: consistent storyboards with AI. Bring your own OpenRouter key.
+"""DejaDrewAI: an MCP server that draws consistent image assets in one style.
 
-    import dejadrew
-
-    result = dejadrew.draw(
-        ["A fox finds a lost key in the snow.", "The fox opens a tiny door in an oak."],
-        style="black_and_white",
-        output="out/fox",
-        api_key="sk-or-...",
-    )
+Run it with `python -m dejadrew serve`. The agent writes the prompts and
+judges the images; the server keeps the project, builds each request,
+calls the image model through OpenRouter, normalizes and caches.
 """
 
-from .config import TIER_MODELS, Settings, Tier
-from .imagegen import ImageGenError
-from .storyboard import draw, marks
-from .style import Style, bundled as bundled_styles, load as load_style
-
-__version__ = "0.1.0"
-
-__all__ = [
-    "ImageGenError",
-    "Settings",
-    "Style",
-    "TIER_MODELS",
-    "Tier",
-    "bundled_styles",
-    "draw",
-    "load_style",
-    "marks",
-]
+__version__ = "0.2.0"

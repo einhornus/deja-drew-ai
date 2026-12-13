@@ -1,165 +1,143 @@
-"""Draw one character portrait or one scene picture.
+"""Draw or edit one item, through the cache, then save its normalized PNG.
 
-Portraits are a generic standing figure, saved at `characters/<id>.png`
-so a later scene can attach them. A scene picture is cropped to the
-style's width and height. Its reference images start with the
-storyboard's style reference, then the character portraits. The scene
-prompt is the last text in the request.
-
-A refused prompt is rewritten and retried on the same model, up to
-`MAX_REWRITES` times. Auth and rate-limit errors are raised so the caller
-can try the picture again on the next run. Every picture is drawn at the
-seed the caller passes, and a seeded image is cached, so the same seed
-comes back as the same unnormalized image.
+The cache keeps the raw model bytes. Every image.png is cropped to its
+size, normalized when the style enables it, made transparent when the
+style asks for it, and tagged with PNG text chunks: `input_hash`, `seed`
+and `normalized=1`, so an image is never normalized twice.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import io
+import re
 from pathlib import Path
 
 from PIL import Image, ImageOps
+from PIL.PngImagePlugin import PngInfo
 
-from . import imagegen
-from .characters import Character
-from .config import Tier
-from .scenes import image_request, portraits_to_attach, write_prompt
-from .style import Style
-
-MAX_REWRITES = 3
-
-_PORTRAIT_RULES = (
-    "Draw a generic appearance sheet of this one character: a single "
-    "standing figure, three-quarter or full body, face clearly visible, "
-    "neutral pose, plain uncluttered background. This is their typical "
-    "look, not a scene from the story. Follow the big facts in the "
-    "appearance — colours, build, hair or coat, and the clothes named. "
-    "Do not invent a different colour or costume, and do not add marks "
-    "the appearance does not mention. "
-    "No other people.\n"
-    "No text of any kind anywhere in the image: no letters, words, numbers, "
-    "titles, captions, signatures, monograms, logos, or watermarks."
-)
+from . import imagegen, normalize, project, quality, request
+from . import style as styles
+from .store import Store
 
 
-def save_png(data: bytes, path: Path, size: tuple[int, int]) -> None:
-    img = imagegen.decode(data)
-    fitted = ImageOps.fit(img, size, Image.LANCZOS, centering=(0.5, 0.5))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fitted.save(path, "PNG")
+def draw(project_path: str | Path, target: str, seed: int, instruction: str | None = None) -> tuple[dict, bytes | None]:
+    """Draw `target` at `seed`, or edit its current image when `instruction` is given.
 
-
-def _style_text(style: Style) -> str:
-    return f"Artistic style:\n{style.prompt}"
-
-
-def _draw(
-    style: Style,
-    prompt: str,
-    path: Path,
-    reference: Sequence[Path] | None,
-    seed: int | None = None,
-    *,
-    include_style: bool = True,
-) -> None:
-    """Draw `prompt`. Portraits append the style after it.
-
-    A scene already ends with its own scene sentence, so it passes
-    `include_style=False` and carries the style paragraph inside `prompt`,
-    just before that sentence.
+    Returns the tool result and the PNG bytes (None when the model refused).
     """
-    data = imagegen.generate(
-        style.model,
-        prompt,
-        reference=reference or None,
-        aspect_ratio=style.aspect_ratio,
+    root = project.root(project_path)
+    style = styles.load(root / "style")
+    it = project.item(root, target)
+    if it.kind != "key_art" and (root / "key_art" / "prompt.md").is_file() and not (root / "key_art" / "image.png").is_file():
+        raise ValueError("This project has key art that is not drawn yet. Run draw_key_art first.")
+    req = request.build(root, style, it, instruction)
+    kind = "edit" if instruction is not None else "draw"
+    with Store(root) as db:
+        result = _generate(db, req, seed, it.target, kind, it.prompt(), instruction)
+        if result["status"] == "blocked":
+            return result, None
+        raw = result.pop("raw")
+        png = save(raw, it.image, req.size, style, {"input_hash": req.input_hash, "seed": str(seed)})
+        attempt = db.open_round(it.target) + 1
+    limit = style.element_attempts if it.kind in project.ELEMENT_TYPES else style.attempts
+    result.update(
+        target=it.target,
+        path=str(it.image),
         seed=seed,
-        style=_style_text(style) if include_style else None,
-        style_last=True,
-        quality=style.quality,
+        attempt=attempt,
+        attempt_limit=limit,
+        qc={"resource": "dejadrew://guide/quality", "criteria": quality.criteria(root, style, it)},
     )
-    save_png(data, path, (style.width, style.height))
+    return result, png
 
 
-def _portrait_prompt(character: Character, *, safer: bool) -> str:
-    name = character.name or character.id
-    appearance = character.appearance.strip() or name
-    prompt = f"Character to draw: {name}.\nAppearance:\n{appearance}\n\n{_PORTRAIT_RULES}"
-    if safer:
-        prompt += (
-            "\nKeep the picture suitable for a general-audience storyboard; "
-            "no violence, no sexual content."
-        )
-    return prompt
+def sample(style_path: str | Path, subject: str, seed: int) -> tuple[dict, bytes | None]:
+    """A test subject drawn in the style into `<style>/samples/`."""
+    style = styles.load(style_path)
+    req = request.sample(style, subject)
+    name = re.sub(r"[^a-z0-9]+", "_", subject.lower()).strip("_")[:40] or "sample"
+    path = style.path / "samples" / f"{name}_{seed}.png"
+    with Store(style.path) as db:
+        result = _generate(db, req, seed, f"samples/{name}", "sample", subject, None)
+        if result["status"] == "blocked":
+            return result, None
+        png = save(result.pop("raw"), path, req.size, style, {"input_hash": req.input_hash, "seed": str(seed)})
+    result.update(path=str(path), seed=seed)
+    return result, png
 
 
-def draw_character(style: Style, character: Character, path: Path, *, seed: int = 1) -> None:
-    """One generic portrait at `seed`. Raises ImageGenError on failure.
+def _generate(db: Store, req: request.Request, seed: int, target: str, kind: str, prompt: str, instruction) -> dict:
+    """Return the raw image for `req` at `seed`, from the cache or the model, and log the draw.
 
-    Normalization, when the style defines it, happens after this returns.
+    The result is `{"status": "ok", "cached", "cost", "raw"}`, or
+    `{"status": "blocked", ...}` when the model refused the prompt.
     """
-    prompt = _portrait_prompt(character, safer=False)
-    for attempt in range(MAX_REWRITES + 1):
+    key = req.cache_key(seed)
+    raw = db.image(key)
+    cached = raw is not None
+    cost: float | None = 0.0
+    if raw is None:
         try:
-            _draw(style, prompt, path, None, seed)
-            return
+            raw, cost = imagegen.generate(req.model, req.text, [p for _, p in req.images], req.aspect_ratio, seed,
+                                          req.quality)
         except imagegen.ImageGenError as exc:
-            if not exc.blocked or attempt == MAX_REWRITES:
+            if not exc.blocked:
                 raise
-            prompt = _portrait_prompt(character, safer=True)
+            db.log_draw(target, kind, seed, key, req.input_hash, prompt, instruction, None, False, "blocked", str(exc))
+            return {"status": "blocked", "message": str(exc), "target": target, "seed": seed}
+        db.put_image(key, raw)
+    db.log_draw(target, kind, seed, key, req.input_hash, prompt, instruction, cost, cached, "ok")
+    return {"status": "ok", "cached": cached, "cost": cost, "raw": raw}
 
 
-def draw_scene(
-    title: str | None,
-    story: str,
-    scene: str,
-    chosen: Sequence[Character],
-    output: Path,
-    style: Style,
-    planned: str,
-    *,
-    tier: Tier,
-    style_reference: Path | None = None,
-    seed: int | None = None,
-    scene_number: int | None = None,
-    earlier: Sequence[tuple[int, str]] = (),
-) -> tuple[str, list[dict]]:
-    """Draw one scene into `output`. Returns the prompt that was drawn and any refusals.
+def save(raw: bytes, path: Path, size: tuple[int, int], style: styles.Style, tags: dict) -> bytes:
+    """Crop to `size`, post-process, tag and write `path`. Returns the PNG bytes."""
+    img = ImageOps.fit(imagegen.decode(raw), size, Image.LANCZOS, centering=(0.5, 0.5))
+    img, done = _post(img, style)
+    return _write(img, path, {**tags, "normalized": "1" if done else "0"})
 
-    `style_reference`, when that file exists, is reference image 1. The
-    character portraits follow it. The scene prompt is the last text in
-    the request, after the cast, the rules, and the artistic style.
-    `story`, `scene`, `scene_number`, and `earlier` are only used when a
-    prompt is refused and has to be rewritten. `seed=None` always draws a
-    new picture. An int reuses the cached image for this model, prompt,
-    references, and seed.
-    """
-    blocked: list[dict] = []
-    prompt = planned
-    style_ok = style_reference is not None and style_reference.is_file()
-    for attempt in range(MAX_REWRITES + 1):
-        attached = portraits_to_attach(chosen)
-        refs: list[Path] = []
-        if style_ok and style_reference is not None:
-            refs.append(style_reference)
-        refs.extend(person.portrait for person in attached if person.portrait is not None)
-        body = image_request(chosen, attached, prompt, _style_text(style), style_reference=style_ok)
-        try:
-            _draw(style, body, output, refs, seed, include_style=False)
-            return prompt, blocked
-        except imagegen.ImageGenError as exc:
-            if not exc.blocked or attempt == MAX_REWRITES:
-                raise
-            blocked.append({"prompt": prompt, "error": str(exc)})
-            prompt = write_prompt(
-                title,
-                story,
-                scene,
-                chosen,
-                tier=tier,
-                scene_number=scene_number,
-                earlier=earlier,
-                blocked=blocked,
-                monochrome=style.monochrome,
-            ).prompt.strip()
-    return prompt, blocked
+
+def normalize_file(project_path: str | Path, image_path: str | Path) -> dict:
+    """Normalize an image the server did not draw, in place, with the project style."""
+    root = project.root(project_path)
+    style = styles.load(root / "style")
+    path = Path(image_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"No image at {path}")
+    tags = project.read_tags(path)
+    if tags.get("normalized") == "1":
+        return {"status": "ok", "path": str(path), "normalized": False, "message": "already normalized"}
+    if style.drawing is None and not style.transparent:
+        return {"status": "ok", "path": str(path), "normalized": False,
+                "message": "normalization is disabled in style/normalization.json"}
+    img, _ = _post(imagegen.decode(path.read_bytes()), style)
+    out = path if path.suffix.lower() == ".png" else path.with_suffix(".png")
+    _write(img, out, {**tags, "normalized": "1"})
+    return {"status": "ok", "path": str(out), "normalized": True}
+
+
+def _post(img: Image.Image, style: styles.Style) -> tuple[Image.Image, bool]:
+    """Normalize and/or make transparent as the style asks. Returns the image and whether anything ran."""
+    done = False
+    if style.drawing is not None:
+        img = normalize.apply_image(img, style.drawing, monochrome=style.monochrome)
+        done = True
+    if style.transparent:
+        img = normalize.make_transparent(img)
+        done = True
+    return img, done
+
+
+def _write(img: Image.Image, path: Path, tags: dict) -> bytes:
+    """Encode `img` as PNG with `tags` as text chunks and write it to `path` atomically."""
+    info = PngInfo()
+    for key, value in tags.items():
+        info.add_text(key, str(value))
+    buffer = io.BytesIO()
+    img.save(buffer, "PNG", pnginfo=info)
+    data = buffer.getvalue()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return data

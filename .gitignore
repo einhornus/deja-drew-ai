@@ -217,8 +217,3 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-
-# Local run artifacts (LLM/image cache and generated storyboards)
-cache/
-out/
-/the_north_wind_and_the_sun/

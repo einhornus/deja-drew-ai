@@ -1,0 +1,251 @@
+# Architecture
+
+How DejaDrewAI works inside. Read this before changing the code. For what the server must
+do, see the [spec](spec.md); for using it, see the [README](../README.md). For what the agent is told, see the guides in
+[`dejadrew/rules/`](../dejadrew/rules).
+
+## The split of work
+
+| Who | Does |
+|---|---|
+| **Agent** (Claude Code or another MCP client) | Writes and edits every prompt. Decides what to draw and when. Looks at each image, scores it with the templates in `dejadrew://guide/quality`, and chooses between a redraw, an edit and a rollback. |
+| **Server** (this package) | Keeps the project files. Builds each image request deterministically. Makes the image call through OpenRouter, the only AI call it makes. Normalizes and caches images. Applies the quality gate. Tracks status, history and spend. |
+
+The server keeps no session state: every tool takes a path (a project or a style) and
+reads what it needs from disk and from that folder's sqlite database.
+
+## Modules
+
+```
+dejadrew/
+  __init__.py     __version__
+  __main__.py     python -m dejadrew  ->  cli.main
+  cli.py          serve | measure <image>... | status <project>
+  server.py       MCP tools and resources (the public surface)
+  config.py       OpenRouter key, app name/URL, package paths
+  style.py        style folder: parse, validate, write, copy
+  project.py      project folder: items, targets, size cascade, writers, PNG tags
+  request.py      deterministic request assembly and hashing
+  draw.py         draw/edit through the cache, crop, post-process, write PNG
+  imagegen.py     one raw HTTP call to OpenRouter
+  normalize.py    stroke/tone normalization and transparency (pure image maths)
+  store.py        sqlite: image cache, draw log, scores, spend
+  quality.py      QC criteria, the quality gate, status, history
+  rules/*.md      agent guides, served as dejadrew://guide/<name>
+```
+
+Dependencies only go downwards in this list:
+
+```
+server, cli
+  -> draw, quality
+       -> request -> project -> style -> normalize, imagegen (is_openai)
+       -> store
+       -> imagegen -> config
+```
+
+## Data on disk
+
+### Style folder
+
+```
+my_style/
+  prompt.md            style paragraph; names no subject
+  model.json           {"model", "quality", "max_reference_images", "reference_order"}
+  size.json            {"width", "height"}
+  normalization.json   DrawingStyle fields + "enabled", "is_monochrome", "transparent"
+  quality.json         {"thresholds": {style, elements, scene, technical}, "attempts", "element_attempts"}
+  reference.png        the style in general
+  samples/             draw_style_sample output
+  .dejadrew/           database for the samples
+```
+
+`style.load` validates everything strictly and raises `ValueError` with the file name on
+any problem. `style.write` (the `create_style` tool) fills defaults for whatever is not
+given: normalization disabled, thresholds 80/80/80/70, 5 attempts, 15 element attempts,
+model `google/gemini-3-pro-image`. OpenAI image models must have a `quality`.
+
+### Project folder
+
+```
+my_project/
+  style/                       copy of the style (without samples/ and .dejadrew/)
+  key_art/                     optional: prompt.md, sketch.png?, image.png
+  elements/<name>/             meta.json {"type": "character"|"background"}, prompt.md, sketch.png?, image.png
+  boards/<board>/size.json     optional size override for its scenes
+  boards/<board>/<scene>/      prompt.md, elements.json, size.json?, sketch.png?, image.png
+  .dejadrew/cache.sqlite       image cache, draw log, scores
+```
+
+* Names of elements, boards and scenes are slugs: `[a-z0-9_-]+`.
+* A **target** is an item's path relative to the project: `key_art`, `elements/<name>`
+  or `boards/<board>/<scene>`. `project.item` turns a target into an `Item`
+  (target, kind, folder), where kind is `key_art`, `character`, `background` or `scene`.
+* **Size**: scene `size.json`, then board `size.json`, then `style/size.json`. Key art
+  and elements always use the style size.
+* Every `image.png` written by the server carries PNG text chunks: `input_hash`, `seed`
+  and `normalized` (`1` or `0`).
+
+### Database (`store.py`)
+
+`<root>/.dejadrew/cache.sqlite`, where root is the project folder (or the style folder,
+for samples):
+
+| Table | Content |
+|---|---|
+| `images` | cache key -> raw model bytes (before crop and normalization) |
+| `draws` | one row per draw/edit call: target, kind (`draw`, `edit`, `sample`), seed, cache key, input hash, prompt, instruction, time, cost, cached, status (`ok`/`blocked`), message |
+| `scores` | the agent's scores of one image (target, seed, input hash), and whether they passed |
+| `spend` | view: draws, billed draws and cost per target |
+
+Cost is `0` for a cache hit and `null` when OpenRouter did not report it.
+
+## Drawing an item
+
+`draw.draw(project, target, seed, instruction=None)`, used by every `draw_*` and `edit_*`
+tool:
+
+1. Load the project style and resolve the target.
+2. Refuse if the project has `key_art/prompt.md` but no `key_art/image.png` (unless this
+   is the key art itself).
+3. Build the request (`request.build`, below).
+4. Look the cache key up in `images`. On a miss, call `imagegen.generate` and store the
+   raw bytes. Log the draw either way.
+5. If the model refused (`ImageGenError.blocked`), log a `blocked` draw and return
+   `{"status": "blocked", ...}`. Other image errors propagate and become tool errors.
+6. Crop to the exact size (`ImageOps.fit`), normalize if `normalization.json` is enabled,
+   make the background transparent if `transparent` is set, tag and write `image.png`
+   (atomic replace).
+7. Return the result (cost, cached, path, seed, attempt number and limit, and the QC
+   criteria to score) and the PNG bytes, which the tool returns inline.
+
+`image.png` is always the latest draw or edit of its target. Older versions live in the
+cache and come back by drawing their seed again.
+
+## Request assembly (`request.py`)
+
+The agent writes only the content (`prompt.md`, and the instruction of an edit). The rest
+is fixed in code, so the same inputs always give the same request.
+
+**Images**, grouped and attached in the style's `reference_order`:
+
+| Group | Image |
+|---|---|
+| `style` | `key_art/image.png` once drawn, else `style/reference.png` (the key art itself always uses `style/reference.png`) |
+| `background` | `image.png` of each background element listed in the scene's `elements.json` |
+| `character` | `image.png` of each character element listed in the scene's `elements.json` |
+| `sketch` | the item's own `sketch.png` |
+
+For an edit, the current `image.png` is attached first, before the groups. A request with
+more images than `max_reference_images` is an error that lists the images. Nothing is
+dropped silently.
+
+**Text**, joined by blank lines:
+
+1. one label line per image: `Image N is <label>.`;
+2. the general rules (`RULES`: no text in the image);
+3. the type rules for the item kind (`TYPE_RULES`);
+4. `Artistic style:` and `style/prompt.md`;
+5. the content: the item's `prompt.md` under a heading for its kind, plus
+   `Change to make in image 1:` and the instruction, for an edit.
+
+**Hashes**:
+
+* `input_hash`: model, quality, text and image bytes *without* the edit, and the size.
+  No seed. It identifies what an item is drawn from, and drives `stale`.
+* `cache_key(seed)`: the same over the final request (with the edit), plus the seed. It
+  is the key of the `images` cache.
+
+Any change to `RULES`, `TYPE_RULES`, the labels or `_content` changes every hash: every
+existing image becomes stale and the cache misses. Change them only on purpose.
+
+`preview_request` returns the assembled request without drawing.
+
+## Image call (`imagegen.py`)
+
+One `POST https://openrouter.ai/api/v1/chat/completions` with httpx: the images as
+base64 data URLs, then one text block, `modalities: ["image", "text"]`,
+`image_config.aspect_ratio` (the nearest ratio OpenRouter accepts, `style.aspect_ratio`),
+the seed, and `usage.include` to get the cost. `quality` is sent only to OpenAI models.
+The image comes from `message.images[0]`.
+
+`ImageGenError.blocked` is true for HTTP 400/403/451, for an error object with one of
+those codes, and for a response with no image. Rewording the prompt may help in those
+cases. Auth, credit, rate-limit and server errors are not blocked.
+
+The key comes from `OPENROUTER_API_KEY`, or else from the nearest `.env` at or above the
+working directory (`config.api_key`).
+
+## Normalization (`normalize.py`)
+
+Optional post-processing that pulls every image toward the measured look of the style
+(stroke width, line darkness, wash tone), so images drawn on different days match. The
+module docstring explains the algorithm. Entry points:
+
+* `measure(path)` / `average(styles)`: constants for `normalization.json` (the `measure`
+  tool and CLI command);
+* `apply_image(img, style, monochrome=...)`: used by `draw.save`;
+* `make_transparent(img)`: clears the paper connected to the border, for sprites;
+* `guess_monochrome(path)`.
+
+The `normalize` tool runs the same post-processing on an imported image. The
+`normalized=1` tag keeps an image from being normalized twice.
+
+## Quality gate (`quality.py`)
+
+The agent scores; the server only compares the scores with `style/quality.json`.
+
+Criteria per kind, in scoring order (a criterion with a `null` threshold is skipped):
+
+| Kind | Criteria | Compared against |
+|---|---|---|
+| scene | style, elements (if it has any), technical, scene | style image; element images; -; prompt.md |
+| character / background | style, elements, technical | style image; its own prompt.md, at the stricter `portrait_threshold` (`sqrt(T/100)*100`); - |
+| key art | style, technical, scene | style/reference.png; -; prompt.md |
+
+`check_quality(target, seed, scores)`:
+
+* validates the scores (integers 0-100, only the criteria that apply). A failed criterion
+  may be sent alone; to accept, every criterion must be scored;
+* finds the input hash of the draw at that seed, and stores the scores;
+* computes the **round**: the scores since the last accepted image. `accept` closes the
+  round;
+* when a round reaches `attempts` (or `element_attempts` for elements) without an accept,
+  returns `stop` and `best_seed`, the attempt with the highest geometric mean. The agent
+  draws that seed again, which is a free cache hit if the inputs are unchanged.
+
+## Status (`quality.status`)
+
+Every item gets one state, checked in this order:
+
+| State | Meaning |
+|---|---|
+| `missing` | no `image.png` |
+| `blocked` | no `image.png`, and the last draw was refused |
+| `stale` | the `input_hash` tag differs from the hash of the request built now (prompt, sketch, size, key art, an element image or the style changed), or the request cannot be built |
+| `ok` | no criteria apply (every threshold is null) |
+| `unscored` | no scores for this seed and input hash |
+| `rejected` | scored and not accepted |
+| `ok` | scored and accepted |
+
+`get_history` lists every draw of a target with its prompt, scores and cost.
+`get_status` also returns the spend for the whole project.
+
+## Errors
+
+In `server.py`, every tool goes through the `tool()` decorator, which turns expected
+failures (`ValueError`, `OSError`, `ImageGenError`, `sqlite3.Error`) into MCP
+`ToolError`s with a readable message. The agent is meant to act on these messages, so
+they say what to do next ("Run draw_key_art first", "Add it with add_element"). A
+moderation refusal is not an error: it is a normal result with `status: blocked`.
+
+## Changing things safely
+
+* Tool docstrings and `description=` strings in `server.py` are what the agent reads. Keep
+  them in sync with `rules/*.md`.
+* Text in `request.py` is part of every hash (see above).
+* The style and project formats are validated strictly. If you add a key, teach
+  `style.load` and `style.write` and update `rules/style-creation.md`.
+* There is no test suite. Everything except the image call runs offline: check request
+  assembly with `preview_request`, and drawing by putting bytes in the `images` table
+  under the expected cache key.

@@ -1,0 +1,264 @@
+"""A project folder: the style copy, key art, elements and boards of scenes.
+
+    <project>/style/                      copy of the style folder
+    <project>/key_art/prompt.md           optional; drawn first
+    <project>/elements/<name>/meta.json   {"type": "character" | "background"}
+    <project>/elements/<name>/prompt.md
+    <project>/boards/<board>/size.json    optional size override
+    <project>/boards/<board>/<scene>/prompt.md, elements.json, size.json?
+    every item folder: sketch.png? image.png?
+
+A target is the path of a drawable item relative to the project:
+`key_art`, `elements/<name>` or `boards/<board>/<scene>`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+
+from . import style as styles
+from .config import STATE_DIR
+
+SLUG = re.compile(r"^[a-z0-9_-]+$")
+ELEMENT_TYPES = ("character", "background")
+
+
+@dataclass(frozen=True)
+class Item:
+    """One drawable item of a project: the key art, an element or a scene."""
+
+    target: str
+    kind: str  # key_art, character, background or scene
+    dir: Path
+
+    @property
+    def image(self) -> Path:
+        return self.dir / "image.png"
+
+    @property
+    def sketch(self) -> Path:
+        return self.dir / "sketch.png"
+
+    @property
+    def prompt_file(self) -> Path:
+        return self.dir / "prompt.md"
+
+    def prompt(self) -> str:
+        """The item's prompt.md, stripped. Raises ValueError when it is missing or empty."""
+        text = self.prompt_file.read_text(encoding="utf-8").strip() if self.prompt_file.is_file() else ""
+        if not text:
+            raise ValueError(f"{self.target} has no prompt.md")
+        return text
+
+    def elements(self) -> list[str]:
+        """Element names in a scene's elements.json."""
+        if self.kind != "scene":
+            return []
+        return read_json(self.dir / "elements.json", [])
+
+
+def root(project: str | Path) -> Path:
+    """The resolved project folder. Raises when it has no `style` folder."""
+    path = Path(project).expanduser().resolve()
+    if not (path / "style").is_dir():
+        raise FileNotFoundError(f"{path} is not a project (no style folder). Run create_project first.")
+    return path
+
+
+def slug(value: str, what: str) -> str:
+    """Return `value` if it is a valid slug, else raise ValueError naming `what`."""
+    if not isinstance(value, str) or not SLUG.match(value):
+        raise ValueError(f"{what} {value!r} must be a slug: lowercase letters, digits, _ and - only")
+    return value
+
+
+def display(name: str) -> str:
+    """How an element is named in a request: `fox_winter` -> `Fox winter`."""
+    text = name.replace("_", " ").replace("-", " ").strip()
+    return text[:1].upper() + text[1:]
+
+
+def item(project_root: Path, target: str) -> Item:
+    """Resolve a target (`key_art`, `elements/<name>`, `boards/<board>/<scene>`) to its Item."""
+    parts = target.strip().strip("/").split("/")
+    if parts == ["key_art"]:
+        return Item("key_art", "key_art", project_root / "key_art")
+    if len(parts) == 2 and parts[0] == "elements":
+        folder = project_root / "elements" / slug(parts[1], "element")
+        meta = folder / "meta.json"
+        if not meta.is_file():
+            raise ValueError(f"No element {parts[1]!r}. Add it with add_element.")
+        kind = read_json(meta, {}).get("type")
+        if kind not in ELEMENT_TYPES:
+            raise ValueError(f"{meta} type must be character or background")
+        return Item(f"elements/{parts[1]}", kind, folder)
+    if len(parts) == 3 and parts[0] == "boards":
+        board, scene = slug(parts[1], "board"), slug(parts[2], "scene")
+        folder = project_root / "boards" / board / scene
+        if not (folder / "prompt.md").is_file():
+            raise ValueError(f"No scene {scene!r} in board {board!r}. Add it with add_scene.")
+        return Item(f"boards/{board}/{scene}", "scene", folder)
+    raise ValueError(f"Bad target {target!r}: use key_art, elements/<name> or boards/<board>/<scene>")
+
+
+def items(project_root: Path) -> list[Item]:
+    """Every item, in the order of work: key art, elements, scenes."""
+    out: list[Item] = []
+    if (project_root / "key_art" / "prompt.md").is_file():
+        out.append(item(project_root, "key_art"))
+    for folder in sorted((project_root / "elements").glob("*/meta.json")):
+        out.append(item(project_root, f"elements/{folder.parent.name}"))
+    for folder in sorted((project_root / "boards").glob("*/*/prompt.md")):
+        out.append(item(project_root, f"boards/{folder.parent.parent.name}/{folder.parent.name}"))
+    return out
+
+
+def size(project_root: Path, style: styles.Style, it: Item) -> tuple[int, int]:
+    """Scene, then board, then style size.json. Elements and key art use the style size."""
+    if it.kind == "scene":
+        for folder in (it.dir, it.dir.parent):
+            file = folder / "size.json"
+            if file.is_file():
+                return styles.parse_size(read_json(file, {}), str(file))
+    return style.width, style.height
+
+
+def summary(project_root: Path) -> dict:
+    """What the project holds: key art present, element names, boards, scene targets."""
+    found = items(project_root)
+    return {
+        "project": str(project_root),
+        "style": str(project_root / "style"),
+        "key_art": any(i.kind == "key_art" for i in found),
+        "elements": [i.target.split("/")[1] for i in found if i.kind in ELEMENT_TYPES],
+        "boards": sorted(p.name for p in (project_root / "boards").iterdir() if p.is_dir()),
+        "scenes": [i.target for i in found if i.kind == "scene"],
+    }
+
+
+# --- writers -----------------------------------------------------------------
+
+def create(path: str | Path, style_path: str | Path) -> Path:
+    """Create a project folder from a style folder (copied into `<path>/style`)."""
+    project_root = Path(path).expanduser().resolve()
+    if (project_root / "style").exists():
+        raise ValueError(f"{project_root} already has a style folder")
+    source = styles.load(style_path)  # validate before copying
+    project_root.mkdir(parents=True, exist_ok=True)
+    styles.copy(source.path, project_root / "style")
+    for name in ("elements", "boards", STATE_DIR):
+        (project_root / name).mkdir(exist_ok=True)
+    return project_root
+
+
+def set_key_art(project_root: Path, prompt: str) -> Item:
+    """Write key_art/prompt.md."""
+    _write_prompt(project_root / "key_art", prompt)
+    return item(project_root, "key_art")
+
+
+def add_element(project_root: Path, name: str, kind: str, prompt: str) -> Item:
+    """Write an element's prompt.md and meta.json, creating or updating it."""
+    if kind not in ELEMENT_TYPES:
+        raise ValueError("type must be character or background")
+    folder = project_root / "elements" / slug(name, "element")
+    _write_prompt(folder, prompt)
+    write_json(folder / "meta.json", {"type": kind})
+    return item(project_root, f"elements/{name}")
+
+
+def add_board(project_root: Path, name: str, width: int | None = None, height: int | None = None) -> Path:
+    """Create a board folder, with an optional size.json override."""
+    folder = project_root / "boards" / slug(name, "board")
+    folder.mkdir(parents=True, exist_ok=True)
+    _write_size(folder, width, height)
+    return folder
+
+
+def add_scene(
+    project_root: Path,
+    board: str,
+    scene: str,
+    prompt: str,
+    elements: list[str],
+    width: int | None = None,
+    height: int | None = None,
+) -> Item:
+    """Write a scene's prompt.md, elements.json and optional size.json.
+
+    The board and every listed element must already exist.
+    """
+    board_dir = project_root / "boards" / slug(board, "board")
+    if not board_dir.is_dir():
+        raise ValueError(f"No board {board!r}. Add it with add_board.")
+    names = [slug(n, "element") for n in elements]
+    unknown = [n for n in names if not (project_root / "elements" / n / "meta.json").is_file()]
+    if unknown:
+        raise ValueError(f"Unknown elements: {', '.join(unknown)}. Add them with add_element first.")
+    if len(set(names)) != len(names):
+        raise ValueError("elements lists a name twice")
+    folder = board_dir / slug(scene, "scene")
+    _write_prompt(folder, prompt)
+    write_json(folder / "elements.json", names)
+    _write_size(folder, width, height)
+    return item(project_root, f"boards/{board}/{scene}")
+
+
+def set_sketch(project_root: Path, target: str, image_path: str) -> Path | None:
+    """Copy `image_path` to the target's sketch.png as PNG; an empty path removes it."""
+    it = item(project_root, target)
+    if not image_path:
+        it.sketch.unlink(missing_ok=True)
+        return None
+    source = Path(image_path).expanduser()
+    if not source.is_file():
+        raise FileNotFoundError(f"No image at {source}")
+    it.dir.mkdir(parents=True, exist_ok=True)
+    with Image.open(source) as img:
+        img.save(it.sketch, "PNG")
+    return it.sketch
+
+
+def read_tags(path: Path) -> dict[str, str]:
+    """PNG text chunks written by the server: input_hash, seed, normalized."""
+    try:
+        with Image.open(path) as img:
+            return {k: img.info[k] for k in ("input_hash", "seed", "normalized") if isinstance(img.info.get(k), str)}
+    except OSError:
+        return {}
+
+
+def read_json(path: Path, default):
+    """Parse a JSON file, or return `default` when it does not exist."""
+    if not path.is_file():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+
+
+def write_json(path: Path, data) -> None:
+    """Write `data` as indented UTF-8 JSON, creating parent folders."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _write_prompt(folder: Path, prompt: str) -> None:
+    if not prompt or not prompt.strip():
+        raise ValueError("prompt is empty")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "prompt.md").write_text(prompt.strip() + "\n", encoding="utf-8")
+
+
+def _write_size(folder: Path, width: int | None, height: int | None) -> None:
+    if width is None and height is None:
+        return
+    if not width or not height or width <= 0 or height <= 0:
+        raise ValueError("give both width and height, as positive integers")
+    write_json(folder / "size.json", {"width": width, "height": height})

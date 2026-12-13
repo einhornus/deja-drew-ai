@@ -1,0 +1,10 @@
+{
+  "thresholds": {
+    "style": 80,
+    "elements": 80,
+    "scene": 80,
+    "technical": 70
+  },
+  "attempts": 5,
+  "element_attempts": 15
+}

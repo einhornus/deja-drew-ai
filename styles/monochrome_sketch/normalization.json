@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "is_monochrome": true,
+  "transparent": false,
+  "bg": 1.0,
+  "ink_threshold": 0.06,
+  "ref_width": 1280,
+  "width_strength": 0.7,
+  "line_strength": 0.8,
+  "wash_strength": 0.8,
+  "width_ratio_limits": [
+    0.5,
+    2.0
+  ],
+  "slope_limits": [
+    0.4,
+    2.5
+  ],
+  "snap": [
+    0.02,
+    0.05
+  ]
+}
