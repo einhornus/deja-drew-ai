@@ -4,7 +4,7 @@
     model.json          {"model", "quality", "max_reference_images", "reference_order"}
     size.json           {"width", "height"}
     normalization.json  `normalize.DrawingStyle` keys plus "enabled",
-                        "is_monochrome" and "transparent"
+                        "is_monochrome", "transparent" and "no_text"
     quality.json        {"scene_thresholds": {style, elements, technical, scene},
                          "reference_thresholds": {style, elements, description,
                                                   technical, scene},
@@ -56,7 +56,7 @@ DEFAULT_MODEL = {
     "max_reference_images": 8,
     "reference_order": list(GROUPS),
 }
-DEFAULT_NORMALIZATION = {"enabled": False, "is_monochrome": False, "transparent": False}
+DEFAULT_NORMALIZATION = {"enabled": False, "is_monochrome": False, "transparent": False, "no_text": True}
 DEFAULT_QUALITY = {
     "scene_thresholds": {"style": 80, "elements": 80, "technical": 70, "scene": 80},
     "reference_thresholds": {"style": 80, "elements": 89, "description": 89, "technical": 70, "scene": 89},
@@ -67,7 +67,7 @@ DEFAULT_QUALITY = {
 # OpenRouter image_config accepts these ratios. A size is snapped to the
 # nearest one and the PNG is cropped to the exact pixels.
 _STANDARD = ((1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9))
-_FLAGS = ("enabled", "is_monochrome", "transparent")
+_FLAGS = ("enabled", "is_monochrome", "transparent", "no_text")
 
 
 @dataclass(frozen=True)
@@ -85,6 +85,7 @@ class Style:
     drawing: DrawingStyle | None  # None when normalization is disabled
     monochrome: bool
     transparent: bool
+    no_text: bool  # the request forbids text in the image (request.RULES)
     scene_thresholds: dict[str, int | None]  # scenes
     reference_thresholds: dict[str, int | None]  # elements and key art
     scene_attempts: int
@@ -160,7 +161,7 @@ def load(path: str | Path) -> Style:
         raise ValueError(f"{folder / 'model.json'} reference_order must list each of {', '.join(GROUPS)} once")
 
     width, height = parse_size(_read(folder / "size.json"), str(folder / "size.json"))
-    drawing, monochrome, transparent = _normalization(folder / "normalization.json")
+    drawing, monochrome, transparent, no_text = _normalization(folder / "normalization.json")
     scene_thresholds, reference_thresholds, scene_attempts, reference_attempts = _quality_rules(folder / "quality.json")
     return Style(
         path=folder,
@@ -174,6 +175,7 @@ def load(path: str | Path) -> Style:
         drawing=drawing,
         monochrome=monochrome,
         transparent=transparent,
+        no_text=no_text,
         scene_thresholds=scene_thresholds,
         reference_thresholds=reference_thresholds,
         scene_attempts=scene_attempts,
@@ -291,8 +293,8 @@ def _quality_rules(where: Path) -> tuple[dict[str, int | None], dict[str, int | 
     return sets[0], sets[1], counts[0], counts[1]
 
 
-def _normalization(where: Path) -> tuple[DrawingStyle | None, bool, bool]:
-    """Parse normalization.json: the DrawingStyle (None when disabled), monochrome, transparent."""
+def _normalization(where: Path) -> tuple[DrawingStyle | None, bool, bool, bool]:
+    """Parse normalization.json: the DrawingStyle (None when disabled), monochrome, transparent, no_text."""
     raw = dict(_read(where))
     flags = {}
     for key in _FLAGS:
@@ -306,7 +308,7 @@ def _normalization(where: Path) -> tuple[DrawingStyle | None, bool, bool]:
         raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
     drawing = DrawingStyle(**{k: _coerce(where, k, v, hints[k]) for k, v in raw.items()})
     _check(where, drawing)
-    return (drawing if flags["enabled"] else None), flags["is_monochrome"], flags["transparent"]
+    return (drawing if flags["enabled"] else None), flags["is_monochrome"], flags["transparent"], flags["no_text"]
 
 
 def _number(where: Path, key: str, raw) -> float:

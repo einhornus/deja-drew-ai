@@ -245,15 +245,13 @@ def _parts(style: Style, kind: str, refs: list[Ref], content: str) -> list[Part]
         else:
             block = f"---\n\n{block}"
         parts += [block, path]
-    rules = [RULES]
+    rules = [RULES] if style.no_text else []
     type_rules = TYPE_RULES.get("scene" if kind == "key_art" else kind)
     if type_rules:
         rules.append(type_rules)
-    parts.append(("---\n\n" if refs else "") + "\n\n".join([
-        "# Rules\n" + "\n\n".join(rules),
-        f"# Artistic style\n{style.prompt}",
-        content,
-    ]))
+    sections = [f"# Rules\n" + "\n\n".join(rules)] if rules else []
+    sections += [f"# Artistic style\n{style.prompt}", content]
+    parts.append(("---\n\n" if refs else "") + "\n\n".join(sections))
     return parts
 
 

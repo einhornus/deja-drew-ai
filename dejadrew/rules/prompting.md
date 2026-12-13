@@ -1,7 +1,7 @@
 # Writing prompts
 
 You write only the content: what the picture shows. The server adds a titled block right
-before each reference image, the rules (no text in images), the type rules (character
+before each reference image, the rules (no text in images, unless the style allows it), the type rules (character
 sheet, empty background, draw elements as in their images), and the style paragraph. So a prompt never describes
 the style, and a scene prompt never describes how an element looks.
 
@@ -96,6 +96,10 @@ and dark, and texture only.
 
 Never ask for text in an image: no titles, captions, speech bubbles, signs or labels.
 Image models draw text badly, and the request forbids it anyway. Add text afterwards.
+
+The exception is a style whose `normalization.json` sets `"no_text": false`: the request
+then does not forbid text, and a prompt may ask for short text, quoted exactly as it
+should read.
 
 ## Refusals
 

@@ -75,7 +75,7 @@ SCENE_PROMPT = (
 def build_parts() -> list:
     """Text blocks and images in send order, laid out by the server's `request._parts`."""
     refs = [(title, note, REFERENCES_DIR / name) for title, note, name in IMAGES]
-    style = SimpleNamespace(prompt=STYLE_PROMPT)
+    style = SimpleNamespace(prompt=STYLE_PROMPT, no_text=True)
     return request._parts(style, "scene", refs, f"# Scene to draw\n{SCENE_PROMPT}")
 
 

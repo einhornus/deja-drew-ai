@@ -142,7 +142,8 @@ Checklist (reasoning), region by region (main subject, other figures, background
 
 * Artefacts: extra or missing fingers, melted or fused hands, extra or missing limbs,
   wrong facial features, bodies merging into each other or into objects, smeared detail,
-  tiling, seams, and any text, letters or pseudo-writing.
+  tiling, seams, and any text, letters or pseudo-writing (when the style sets
+  `"no_text": false`, only text the prompt did not ask for, or garbled text).
 * AI look: plastic or airbrushed skin, glossy over-rendered surfaces, generic symmetric
   faces, glow, haze everywhere, meaningless ornament, uniform polish with no visible hand
   or medium.

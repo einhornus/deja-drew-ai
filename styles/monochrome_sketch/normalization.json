@@ -2,6 +2,7 @@
   "enabled": true,
   "is_monochrome": true,
   "transparent": false,
+  "no_text": true,
   "bg": 1.0,
   "ink_threshold": 0.06,
   "ref_width": 1280,

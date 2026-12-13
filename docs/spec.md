@@ -159,6 +159,7 @@ board, then style. Elements and key art always use the style size.
   "enabled": true,
   "is_monochrome": true,
   "transparent": false,
+  "no_text": true,
   "bg": 1.0,
   "stroke_width": 2.1,
   "line_values": [0.2, 0.35, 0.5],
@@ -170,6 +171,8 @@ board, then style. Elements and key art always use the style size.
 * `is_monochrome` also tells the prompting rules to avoid colour words.
 * `transparent: true` makes the background colour transparent (alpha) after
   normalization, for sprites, stickers and UI assets.
+* `no_text` (default true) adds the no-text rule (`request.RULES`) to every request. Set
+  it to false for a style whose images may carry text (comics, signs, UI mock-ups).
 
 `quality.json`:
 ```json
@@ -219,7 +222,8 @@ what it is for. In this order, with the content last:
      recognizable by its landmarks, seen from the scene's own viewpoint and framing;
    * the sketch ("composition sketch"): "follow its layout, poses and framing, not its
      rendering".
-2. "# Rules": no text, letters, logos or watermarks (`request.RULES`), then the type rules:
+2. "# Rules": no text, letters, logos or watermarks (`request.RULES`, left out when
+   `no_text` is false), then the type rules:
    * character element: one clear full figure, neutral pose, plain background;
    * background element: an empty environment with no characters;
    * scene and key art: one new drawing whose characters are every one in the character

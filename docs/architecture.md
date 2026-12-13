@@ -53,7 +53,7 @@ my_style/
   prompt.md            style paragraph; names no subject
   model.json           {"model", "quality", "max_reference_images", "reference_order"}
   size.json            {"width", "height"}
-  normalization.json   DrawingStyle fields + "enabled", "is_monochrome", "transparent"
+  normalization.json   DrawingStyle fields + "enabled", "is_monochrome", "transparent", "no_text"
   quality.json         {"scene_thresholds": {style, elements, technical, scene},
                         "reference_thresholds": {style, elements, description, technical, scene},
                         "scene_attempts", "reference_attempts"}
@@ -152,7 +152,7 @@ comes right after the text that says what it is:
    element's title names its kind with `KIND_WORDS`, a background as a "place"),
    then the image; the first block opens with one intro line, every later block (the
    final one too) with a `---` line that closes off the image before it;
-2. one last text block: `# Rules` (`RULES`, then `TYPE_RULES` for the kind; the key art
+2. one last text block: `# Rules` (`RULES` unless the style sets `no_text: false`, then `TYPE_RULES` for the kind; the key art
    uses the scene rules), `# Artistic style` and `style/prompt.md`, then the content:
    the item's `prompt.md` under a heading for its kind (`# Scene to draw` for a scene and
    the key art), plus `# Change to make in reference image 1` and the instruction, for an

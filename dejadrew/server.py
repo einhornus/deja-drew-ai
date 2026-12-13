@@ -98,7 +98,8 @@ def create_style(
     """Write and validate a style folder. `prompt` is the style paragraph and names no subject.
     `quality` (low|medium|high|auto) is required for OpenAI image models, else null.
     `reference_image` is copied to reference.png. `normalization` takes the keys `measure` returns plus
-    enabled, is_monochrome, transparent; `quality_rules` takes
+    enabled, is_monochrome, transparent, no_text (default true: the request forbids text in images);
+    `quality_rules` takes
     scene_thresholds, reference_thresholds, scene_attempts, reference_attempts.
     Missing settings get defaults (normalization disabled). Follow dejadrew://guide/style-creation."""
     return styles.write(path, prompt, width, height, model, quality, reference_image, normalization,

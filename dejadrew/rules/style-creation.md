@@ -8,7 +8,7 @@ my_style/
   prompt.md            style paragraph sent with every request
   model.json           {"model", "quality", "max_reference_images", "reference_order"}
   size.json            {"width", "height"}
-  normalization.json   measured constants plus "enabled", "is_monochrome", "transparent"
+  normalization.json   measured constants plus "enabled", "is_monochrome", "transparent", "no_text"
   quality.json         {"scene_thresholds": {...}, "reference_thresholds": {...}, "scene_attempts", "reference_attempts"}
   reference.png        one image that shows the style
   samples/             test images from draw_style_sample
@@ -53,6 +53,8 @@ needed; `get_style` checks them.
    * `is_monochrome: true` also tells the prompting rules to avoid colour words.
    * `transparent: true` makes the background transparent (sprites, icons, stickers, UI
      assets). The style should then draw subjects on a plain flat background.
+   * `no_text` (default true) makes every request forbid text in the image. Set it to
+     false only for a style whose images need text (comics, signs, UI mock-ups).
 5. **Choose thresholds** (`quality_rules`), two sets. `scene_thresholds` (scenes) default
    to style 80, elements 80, technical 70, scene 80. `reference_thresholds` (the reference
    items: elements, which use style, description and technical, and the key art, which
