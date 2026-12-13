@@ -54,7 +54,9 @@ my_style/
   model.json           {"model", "quality", "max_reference_images", "reference_order"}
   size.json            {"width", "height"}
   normalization.json   DrawingStyle fields + "enabled", "is_monochrome", "transparent"
-  quality.json         {"thresholds": {style, elements, scene, technical}, "attempts", "element_attempts"}
+  quality.json         {"scene_thresholds": {style, elements, technical, scene},
+                        "reference_thresholds": {style, elements, description, technical, scene},
+                        "scene_attempts", "reference_attempts"}
   reference.png        the style in general
   samples/             draw_style_sample output
   .dejadrew/           database for the samples
@@ -62,7 +64,9 @@ my_style/
 
 `style.load` validates everything strictly and raises `ValueError` with the file name on
 any problem. `style.write` (the `create_style` tool) fills defaults for whatever is not
-given: normalization disabled, thresholds 80/80/80/70, 5 attempts, 15 element attempts,
+given: normalization disabled, scene thresholds style/elements/technical/scene 80/80/70/80,
+reference thresholds style/elements/description/technical/scene 80/89/89/70/89, 5 scene
+attempts, 15 reference attempts,
 model `google/gemini-3-pro-image`. OpenAI image models must have a `quality`.
 
 ### Project folder
@@ -70,8 +74,8 @@ model `google/gemini-3-pro-image`. OpenAI image models must have a `quality`.
 ```
 my_project/
   style/                       copy of the style (without samples/ and .dejadrew/)
-  key_art/                     optional: prompt.md, sketch.png?, image.png
   elements/<name>/             meta.json {"type": "character"|"background"}, prompt.md, sketch.png?, image.png
+  key_art/                     optional: prompt.md, elements.json, sketch.png?, image.png
   boards/<board>/size.json     optional size override for its scenes
   boards/<board>/<scene>/      prompt.md, elements.json, size.json?, sketch.png?, image.png
   .dejadrew/cache.sqlite       image cache, draw log, scores
@@ -106,8 +110,8 @@ Cost is `0` for a cache hit and `null` when OpenRouter did not report it.
 tool:
 
 1. Load the project style and resolve the target.
-2. Refuse if the project has `key_art/prompt.md` but no `key_art/image.png` (unless this
-   is the key art itself).
+2. For a scene, refuse if the project has `key_art/prompt.md` but no `key_art/image.png`.
+   Elements and the key art are never refused: they do not use the key art.
 3. Build the request (`request.build`, below).
 4. Look the cache key up in `images`. On a miss, call `imagegen.generate` and store the
    raw bytes. Log the draw either way.
@@ -131,40 +135,56 @@ is fixed in code, so the same inputs always give the same request.
 
 | Group | Image |
 |---|---|
-| `style` | `key_art/image.png` once drawn, else `style/reference.png` (the key art itself always uses `style/reference.png`) |
-| `background` | `image.png` of each background element listed in the scene's `elements.json` |
-| `character` | `image.png` of each character element listed in the scene's `elements.json` |
+| `style` | for a scene, `key_art/image.png` once drawn; otherwise (elements, the key art, a scene of a project without key art) `style/reference.png` |
+| `background` | `image.png` of each background element listed in the `elements.json` of the scene or the key art |
+| `character` | `image.png` of each character element listed in the `elements.json` of the scene or the key art |
 | `sketch` | the item's own `sketch.png` |
 
 For an edit, the current `image.png` is attached first, before the groups. A request with
 more images than `max_reference_images` is an error that lists the images. Nothing is
 dropped silently.
 
-**Text**, joined by blank lines:
+**Parts**: the message interleaves text blocks and images (`Request.parts`), so each image
+comes right after the text that says what it is:
 
-1. one label line per image: `Image N is <label>.`;
-2. the general rules (`RULES`: no text in the image);
-3. the type rules for the item kind (`TYPE_RULES`);
-4. `Artistic style:` and `style/prompt.md`;
-5. the content: the item's `prompt.md` under a heading for its kind, plus
-   `Change to make in image 1:` and the instruction, for an edit.
+1. for each image, in attach order, a text block `# Reference image N of M: <title>` with
+   a note on what it is for (`STYLE_REF`, `ELEMENT_NOTES`, `SKETCH_REF`, `EDIT_REF`; an
+   element's title names its kind with `KIND_WORDS`, a background as a "place"),
+   then the image; the first block opens with one intro line, every later block (the
+   final one too) with a `---` line that closes off the image before it;
+2. one last text block: `# Rules` (`RULES`, then `TYPE_RULES` for the kind; the key art
+   uses the scene rules), `# Artistic style` and `style/prompt.md`, then the content:
+   the item's `prompt.md` under a heading for its kind (`# Scene to draw` for a scene and
+   the key art), plus `# Change to make in reference image 1` and the instruction, for an
+   edit.
+
+`request.render` (and `Request.text`) renders the parts as one string with `[image N: path]` where each image
+goes; `preview_request` shows that (with `instruction`, the edit request).
+
+`imagegen.message_content` refuses a request whose layout is broken (an image without a
+text block right before it, or no text at the end), so every drawing tool, which all go
+through `draw._generate`, sends this layout or nothing.
 
 **Hashes**:
 
-* `input_hash`: model, quality, text and image bytes *without* the edit, and the size.
+* `input_hash`: model, quality, the parts (text, and image bytes in place) *without* the
+  edit, and the size.
   No seed. It identifies what an item is drawn from, and drives `stale`.
 * `cache_key(seed)`: the same over the final request (with the edit), plus the seed. It
   is the key of the `images` cache.
 
-Any change to `RULES`, `TYPE_RULES`, the labels or `_content` changes every hash: every
-existing image becomes stale and the cache misses. Change them only on purpose.
+Any change to `RULES`, `TYPE_RULES`, the reference titles and notes, `_parts` or
+`_content` changes every hash: every
+existing image becomes stale and the cache misses. Change them only on purpose. The
+current wording was chosen by trial runs of `tests/test_drawing` (`runs/log.md`).
 
 `preview_request` returns the assembled request without drawing.
 
 ## Image call (`imagegen.py`)
 
 One `POST https://openrouter.ai/api/v1/chat/completions` with httpx: the images as
-base64 data URLs, then one text block, `modalities: ["image", "text"]`,
+one user message whose content is the parts in order (text blocks, and images as
+base64 data URLs), `modalities: ["image", "text"]`,
 `image_config.aspect_ratio` (the nearest ratio OpenRouter accepts, `style.aspect_ratio`),
 the seed, and `usage.include` to get the cost. `quality` is sent only to OpenAI models.
 The image comes from `message.images[0]`.
@@ -195,22 +215,31 @@ The `normalize` tool runs the same post-processing on an imported image. The
 
 The agent scores; the server only compares the scores with `style/quality.json`.
 
-Criteria per kind, in scoring order (a criterion with a `null` threshold is skipped):
+Criteria per kind, in scoring order. Scenes take their thresholds from
+`scene_thresholds`; the reference items (elements and key art), which every scene is
+drawn from, from the stricter `reference_thresholds` (`Style.thresholds(kind)`); a
+criterion with a `null` threshold is skipped:
 
 | Kind | Criteria | Compared against |
 |---|---|---|
 | scene | style, elements (if it has any), technical, scene | style image; element images; -; prompt.md |
-| character / background | style, elements, technical | style image; its own prompt.md, at the stricter `portrait_threshold` (`sqrt(T/100)*100`); - |
-| key art | style, technical, scene | style/reference.png; -; prompt.md |
+| character / background | style, description, technical | style image; its own prompt.md; - |
+| key art | style, elements, technical, scene | style/reference.png; element images; -; prompt.md |
 
 `check_quality(target, seed, scores)`:
 
-* validates the scores (integers 0-100, only the criteria that apply). A failed criterion
-  may be sent alone; to accept, every criterion must be scored;
+* validates the scores (only the criteria that apply). Each is a `CriterionScore`:
+  `reasoning`, `deviations` (each `minor`, `major` or `critical`) and `score`, in that
+  order, so the reasoning drives the score; a score sent before its reasoning is refused.
+  The score must lie in the band its deviations set (`quality.band`: none 95-100, 1-2
+  minor 85-94, 3+ minor 70-84, 1 major 50-69, 2+ major 25-49, any critical 0-24), which
+  keeps scores on one scale. A failed criterion may be sent alone; to accept, every
+  criterion must be scored;
 * finds the input hash of the draw at that seed, and stores the scores;
 * computes the **round**: the scores since the last accepted image. `accept` closes the
   round;
-* when a round reaches `attempts` (or `element_attempts` for elements) without an accept,
+* when a round reaches `scene_attempts` (or `reference_attempts` for elements and key
+  art; `Style.attempt_limit(kind)`) without an accept,
   returns `stop` and `best_seed`, the attempt with the highest geometric mean. The agent
   draws that seed again, which is a free cache hit if the inputs are unchanged.
 

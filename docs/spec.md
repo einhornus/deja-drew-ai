@@ -54,14 +54,18 @@ task. The use cases below are examples of what it must support, not the full sco
    copies it into `<project>/style`, and the copy is what the project uses from then on.
 3. **Key art.** The project's own style reference image. It is one picture that fixes how
    this project looks in its style (palette, line weight, lighting, level of detail), the
-   way key art sets the look of a film or game. It is optional. When the project has one:
-   * it is drawn first, before any element or scene, because they depend on it;
-   * its image is attached to every element and scene request as the style reference;
-   * quality control scores the "style" criterion of every element and scene against it.
+   way key art sets the look of a film or game. It shows the project's main elements
+   together in one scene. It is optional. When the project has one:
+   * it lists the elements it shows in its `elements.json`, like a scene, and their
+     images are attached to its request, so it is drawn after them and before any scene;
+   * its image is attached to every scene request as the style reference;
+   * quality control scores the "style" criterion of every scene against it;
+   * every scene depends on it, so it passes the stricter reference thresholds, as the
+     elements do.
 
    `style/reference.png` comes with the style and shows the style in general. The key art
-   is drawn for this project and belongs to it. Without key art, `style/reference.png`
-   takes its place in both roles.
+   is drawn for this project and belongs to it. Elements and the key art itself are always
+   drawn and scored against `style/reference.png`; without key art, so are the scenes.
 4. **Element.** Anything that recurs across scenes and must look the same every time it
    appears. Each element has a type:
    * `character`: a person, creature or object that appears in scenes;
@@ -91,8 +95,9 @@ my_project/
     normalization.json
     quality.json
     reference.png          the style in general
-  key_art/                 optional; drawn first
+  key_art/                 optional; drawn after its elements, before any scene
     prompt.md              what the picture shows
+    elements.json          the elements it shows, at least one
     sketch.png             optional
     image.png
   elements/
@@ -169,15 +174,20 @@ board, then style. Elements and key art always use the style size.
 `quality.json`:
 ```json
 {
-  "thresholds": {"style": 80, "elements": 80, "scene": 80, "technical": 70},
-  "attempts": 5,
-  "element_attempts": 15
+  "scene_thresholds": {"style": 80, "elements": 80, "technical": 70, "scene": 80},
+  "reference_thresholds": {"style": 80, "elements": 89, "description": 89, "technical": 70, "scene": 89},
+  "scene_attempts": 5,
+  "reference_attempts": 15
 }
 ```
+* `scene_thresholds` apply to scenes. `reference_thresholds` apply to the reference items,
+  the images every scene is drawn from: element images (style, description, technical)
+  and the key art (style, elements, technical, scene). Both sets are required.
+* `scene_attempts` is the attempt limit for scenes, `reference_attempts` for elements and
+  key art.
 * `null` on a threshold skips that criterion.
-* For an element's own image, the appearance bar is stricter, `sqrt(T/100)*100` of the
-  `elements` threshold (`style.portrait_threshold`), because every scene inherits its
-  mistakes.
+* The default reference bars are higher than the scene ones, because every scene
+  inherits the mistakes of an element image and of the key art.
 
 ## 4. Request assembly (server, deterministic)
 
@@ -187,35 +197,44 @@ inputs always give the same request. That also keeps the cache key stable.
 
 **Images**, in the `reference_order` from `model.json`, capped at
 `max_reference_images`:
-* `style`: `key_art/image.png` if it exists, otherwise `style/reference.png`. It is
-  never attached when drawing the key art itself, which uses `style/reference.png`.
-* `background` and `character`: the `image.png` of each element listed in the scene's
-  `elements.json`. An element with no image yet is an error that says to draw it first.
+* `style`: for a scene, `key_art/image.png` if it exists, otherwise `style/reference.png`.
+  Elements and the key art itself always use `style/reference.png`.
+* `background` and `character`: the `image.png` of each element listed in the
+  `elements.json` of the scene or the key art. An element with no image yet is an error
+  that says to draw it first.
 * `sketch`: the item's own `sketch.png`.
 
-**Text**, in this order, with the content last:
-1. Reference labels. One line per attached image, numbered in the order attached:
-   * the style image: "style only: match its medium, line, palette and rendering; do not
-     copy its subject, characters or composition";
-   * each element: "image N is Fox (character)" or "image N is Forest (background)";
-   * the sketch: "composition sketch: follow its layout, poses and framing, not its
+**Text and images are interleaved**, so each image comes right after the text that says
+what it is for. In this order, with the content last:
+1. One reference block per attached image, numbered in the order attached: a heading
+   "# Reference image N of M: <title>", a note, then the image itself. A `---` line opens
+   each block that follows an image, so every image stays with its own description:
+   * the style image ("style reference"): match its medium, line, palette and rendering;
+     only its drawing style carries over, while who and what appear, and where, come from
+     the other references and the description;
+   * each character, titled "Fox (character)": this character appears in the new drawing,
+     recognizable at a glance, with the same look; pose, expression and action follow the
+     description;
+   * each background, titled "Forest (place)": the place where the scene is set,
+     recognizable by its landmarks, seen from the scene's own viewpoint and framing;
+   * the sketch ("composition sketch"): "follow its layout, poses and framing, not its
      rendering".
-2. General rules: no text, letters, logos or watermarks (`request.RULES`).
-3. Type rules:
+2. "# Rules": no text, letters, logos or watermarks (`request.RULES`), then the type rules:
    * character element: one clear full figure, neutral pose, plain background;
    * background element: an empty environment with no characters;
-   * scene: draw the named elements as they look in their images.
-4. "Artistic style:" followed by `style/prompt.md`.
-5. The content: `prompt.md`, plus the edit instruction for an edit.
+   * scene and key art: one new drawing whose characters are every one in the character
+     references plus any the scene names, each recognizably the one in its image.
+3. "# Artistic style" followed by `style/prompt.md`.
+4. The content: `prompt.md`, plus the edit instruction for an edit.
 
-Tool `preview_request(project, target)` returns this text and the list of images without
-drawing, so the agent can check them before spending credit.
+Tool `preview_request(project, target)` returns this request as text, each image shown where
+it is attached, and the list of images without drawing, so the agent can check them before spending credit.
 
 ## 5. Drawing, cache, rollback, normalization
 
 * Every draw and edit takes a `seed`. The cache key is the hash of: the model, quality,
-  the full assembled text, the ordered hashes of the attached images (including the
-  current image for an edit), the requested size and the seed. If the key is already in
+  the assembled text blocks and the hashes of the attached images, in the order sent
+  (including the current image for an edit), the requested size and the seed. If the key is already in
   the cache, the stored image is returned and nothing is billed.
 * `<project>/.dejadrew/cache.sqlite` has these tables:
   * `images`: key → raw model bytes;
@@ -254,7 +273,7 @@ stated otherwise, tools return `{"status": "ok", ...}`.
 | Tool | Effect |
 |---|---|
 | `create_project(path, style_path)` | Copies the style into `path/style` and creates the folders. Returns the project summary. |
-| `set_key_art(project, prompt)` | Writes `key_art/prompt.md`. Draws nothing. |
+| `set_key_art(project, prompt, elements)` | Writes `key_art/prompt.md` and `elements.json`. At least one element; unknown element names are an error. Draws nothing. |
 | `add_element(project, name, type, prompt)` | Writes `meta.json` and `prompt.md`. `type` is `character` or `background`. Draws nothing. |
 | `add_board(project, name, width?, height?)` | Creates the board folder. When a size is given, also writes its `size.json`. |
 | `add_scene(project, board, scene, prompt, elements, width?, height?)` | Writes `prompt.md` and `elements.json`. When a size is given, also writes its `size.json`. Unknown element names are an error. Draws nothing. |
@@ -268,19 +287,19 @@ stated otherwise, tools return `{"status": "ok", ...}`.
 
 | Tool | Effect |
 |---|---|
-| `draw_key_art(project, seed)` | Draws `key_art/image.png`. |
+| `draw_key_art(project, seed)` | Draws `key_art/image.png`, with its elements' images attached. |
 | `draw_element(project, name, seed)` | Draws the element's `image.png`, with type rules. |
 | `draw_scene(project, board, scene, seed)` | Draws the scene's `image.png`. |
-| `edit_element(project, name, instruction, seed)` / `edit_scene(project, board, scene, instruction, seed)` | Image-to-image: the current `image.png` plus the fix instruction, with the same references. The agent decides between an edit and a redraw. |
+| `edit_key_art(project, instruction, seed)` / `edit_element(project, name, instruction, seed)` / `edit_scene(project, board, scene, instruction, seed)` | Image-to-image: the current `image.png` plus the fix instruction, with the same references. The agent decides between an edit and a redraw. |
 | `normalize(project, image_path)` | Normalizes an image the server did not draw (imported), using the project style. |
 
-Guard: when the project has `key_art/prompt.md` but no `key_art/image.png`, the element
-and scene draw and edit tools refuse and tell the agent to run `draw_key_art` first.
+Guard: when the project has `key_art/prompt.md` but no `key_art/image.png`, the scene
+draw and edit tools refuse and tell the agent to run `draw_key_art` first.
 
 **Quality and status**
 | Tool | Effect |
 |---|---|
-| `check_quality(project, target, seed, scores)` | Deterministic gate. `scores` is `{criterion: {score, reason}}` as produced by the QC templates. Stores the scores and compares them with `quality.json`. Returns `accept`, the list of `failed` criteria, the attempts used, and `stop: true` with `best_seed` (the highest geometric mean) once the attempt limit is reached. |
+| `check_quality(project, target, seed, scores)` | Deterministic gate. `scores` is `{criterion: {reasoning, deviations, score}}`, written in that order, as produced by the QC templates; the score must lie in the band its deviations set. Stores the scores and compares them with `quality.json`. Returns `accept`, the list of `failed` criteria, the attempts used, and `stop: true` with `best_seed` (the highest geometric mean) once the attempt limit is reached. |
 | `get_status(project)` | Every item with its state: `missing`, `stale` (its input hash changed, for example after its prompt, sketch, key art or an element image changed), `unscored`, `rejected`, `blocked` or `ok`. Also returns the project spend. |
 | `get_history(project, target)` | The seeds drawn for the target, each with its time, input hash, the prompt it was drawn from, scores, cost, and whether it was accepted. |
 
@@ -297,11 +316,11 @@ For each image:
      * `technical`.
    * **Element** criteria:
      * `style`;
-     * `elements`: the element image against its own `prompt.md`, at the stricter
-       appearance bar;
+     * `description`: the element image against its own `prompt.md`;
      * `technical`.
    * **Key art** criteria:
      * `style`: against `style/reference.png`;
+     * `elements`: against the images of the elements in its `elements.json`;
      * `scene`: against `prompt.md`;
      * `technical`.
 
@@ -316,8 +335,8 @@ For each image:
      the prompt between attempts, `check_quality` returns, with `best_seed`, the input
      hash it was drawn with, and `get_history` shows which prompt that was. The agent
      restores that prompt before drawing `best_seed` again.
-4. The attempt limit is `attempts` for scenes and key art, and `element_attempts` for
-   elements.
+4. Scenes use `scene_thresholds` and `scene_attempts`; elements and key art use
+   `reference_thresholds` and `reference_attempts`.
 
 ## 8. MCP resources and prompts
 
@@ -325,9 +344,10 @@ The resources are markdown files shipped in the package. Each tool's description
 the resource it relies on.
 
 * `dejadrew://guide/project`: the framework, the hierarchy, targets, the order of work
-  (style → key art → elements → scenes), status and rollback.
-* `dejadrew://guide/quality`: the QC templates, one per criterion. They also give the output shape expected by `check_quality` and the
-  rule "reason first, then score; be strict".
+  (style → elements → key art → scenes), status and rollback.
+* `dejadrew://guide/quality`: the QC templates, one per criterion. They also give the output shape expected by `check_quality`, the
+  rule "reason first, then score", the shared scale (score bands set by the deviations
+  found) and a severity table per criterion.
 * `dejadrew://guide/style-creation`: how to build a style from one image or a few:
   * write a style paragraph that names no subject;
   * pick the model and size;
@@ -347,7 +367,7 @@ the resource it relies on.
   * Board techniques:
     * read the board's earlier scene prompts before writing a new one;
     * vary nearby scenes by viewpoint, distance, arrangement or emphasis;
-    * pick an iconic moment for the key art.
+    * pick an iconic moment for the key art that showcases the main elements.
   * Refusals: retell the same moment by suggestion and mood; avoid violence, gore, sexual
     content, minors in danger, real people and trademarked characters.
   * No colour words when `is_monochrome` is set. No text in images.

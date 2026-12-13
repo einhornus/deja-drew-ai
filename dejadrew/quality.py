@@ -3,48 +3,127 @@
 The agent scores each image with the templates in `dejadrew://guide/quality`.
 This module only checks those scores against `style/quality.json`.
 
-Criteria per item kind, scored in the order style, elements, technical, scene:
-    scene     style, elements (if it has any), technical, scene
-    element   style, elements (its image against its own prompt.md, at the
-              stricter `portrait_threshold`), technical
-    key art   style (against style/reference.png), technical, scene
+Criteria per item kind, scored in the order style, elements, technical, scene,
+each against its threshold in the set named:
+    scene     style (against the key art once drawn), elements    scene_thresholds
+              (if it has any), technical, scene
+    element   style, description (its image against its own       reference_thresholds
+              prompt.md), technical
+    key art   style, elements, technical, scene                   reference_thresholds
+
+Elements and key art are reference items: every scene is drawn from them, so
+they take the stricter set. Their style is scored against style/reference.png.
+
+Each criterion is scored as a `CriterionScore`: reasoning, then deviations,
+then the score, in that order, so the score follows from the reasoning and
+not the other way round. The score must lie in the band its deviations set
+(`band`), which keeps every agent on one scale.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import project, request
 from . import style as styles
 from .store import Store, geometric_mean
 
+FIELD_ORDER = ("reasoning", "deviations", "score")
+MIN_REASONING_WORDS = 10
+
+
+class Deviation(BaseModel):
+    """One way the image departs from what the criterion asks, with its severity."""
+
+    model_config = ConfigDict(extra="forbid")
+    severity: Literal["minor", "major", "critical"] = Field(
+        description="As the criterion's severity table in dejadrew://guide/quality defines it.")
+    what: str = Field(description="The deviation, concretely: where it is and what is wrong.")
+
+
+class CriterionScore(BaseModel):
+    """The score of one criterion. Write the fields in this order: reasoning, deviations, score."""
+
+    model_config = ConfigDict(extra="forbid")
+    reasoning: str = Field(description="Written first: what you see, walked through the criterion's checklist.")
+    deviations: list[Deviation] = Field(description="Written second: every deviation the reasoning found; [] if none.")
+    score: int = Field(ge=0, le=100, description="Written last: within the band the deviations set.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reasoning_first(cls, raw):
+        """Refuse a score written before its reasoning: the reasoning must drive the score."""
+        if isinstance(raw, dict):
+            seen = [k for k in raw if k in FIELD_ORDER]
+            if seen != [k for k in FIELD_ORDER if k in seen]:
+                raise ValueError("write reasoning first, then deviations, then score, in that order: "
+                                 "decide the score from the reasoning, never justify a score afterwards")
+        return raw
+
+    @model_validator(mode="after")
+    def _in_band(self):
+        if len(self.reasoning.split()) < MIN_REASONING_WORDS:
+            raise ValueError(f"reasoning must walk the criterion's checklist (at least {MIN_REASONING_WORDS} words)")
+        lo, hi = band(self.deviations)
+        if not lo <= self.score <= hi:
+            raise ValueError(f"score {self.score} is outside the {lo}-{hi} band its deviations set "
+                             f"({_band_name(self.deviations)}); see dejadrew://guide/quality")
+        return self
+
+
+def _counts(deviations: list[Deviation]) -> dict[str, int]:
+    return {s: sum(d.severity == s for d in deviations) for s in ("minor", "major", "critical")}
+
+
+def band(deviations: list[Deviation]) -> tuple[int, int]:
+    """The score range the deviations allow: the shared scale of every criterion."""
+    c = _counts(deviations)
+    if c["critical"]:
+        return 0, 24
+    if c["major"] >= 2:
+        return 25, 49
+    if c["major"]:
+        return 50, 69
+    if c["minor"] >= 3:
+        return 70, 84
+    if c["minor"]:
+        return 85, 94
+    return 95, 100
+
+
+def _band_name(deviations: list[Deviation]) -> str:
+    c = _counts(deviations)
+    parts = [f"{n} {s}" for s, n in c.items() if n]
+    return ", ".join(parts) or "no deviations"
+
+
 _APPLIES = {
     "scene": ("style", "elements", "technical", "scene"),
-    "character": ("style", "elements", "technical"),
-    "background": ("style", "elements", "technical"),
-    "key_art": ("style", "technical", "scene"),
+    "character": ("style", "description", "technical"),
+    "background": ("style", "description", "technical"),
+    "key_art": ("style", "elements", "technical", "scene"),
 }
 
 
 def criteria(root: Path, style: styles.Style, it: project.Item) -> dict[str, dict]:
     """The criteria to score for `it`, in scoring order, each with its threshold and what to compare against."""
     out: dict[str, dict] = {}
-    element = it.kind in project.ELEMENT_TYPES
+    thresholds = style.thresholds(it.kind)
     for name in _APPLIES[it.kind]:
-        threshold = style.thresholds.get(name)
+        threshold = thresholds.get(name)
         if threshold is None:
             continue
         if name == "style":
             against = [str(request.style_image(root, style, it))]
-        elif name == "elements" and element:
-            threshold = styles.portrait_threshold(threshold)
-            against = [str(it.prompt_file)]
         elif name == "elements":
             against = [str(root / "elements" / n / "image.png") for n in it.elements()]
             if not against:
                 continue
-        elif name == "scene":
+        elif name in ("description", "scene"):
             against = [str(it.prompt_file)]
         else:
             against = []
@@ -52,7 +131,7 @@ def criteria(root: Path, style: styles.Style, it: project.Item) -> dict[str, dic
     return out
 
 
-def check(project_path: str | Path, target: str, seed: int, scores: dict) -> dict:
+def check(project_path: str | Path, target: str, seed: int, scores: dict[str, CriterionScore]) -> dict:
     """Store the agent's `scores` for `target` at `seed` and apply the gate.
 
     Returns `accept`, `failed`, the attempts in the current round and the
@@ -67,16 +146,15 @@ def check(project_path: str | Path, target: str, seed: int, scores: dict) -> dic
     for name, value in (scores or {}).items():
         if name not in wanted:
             raise ValueError(f"{name} is not scored for {it.target}. Criteria: {', '.join(wanted) or 'none'}")
-        score = value.get("score") if isinstance(value, dict) else None
-        if isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 100:
-            raise ValueError(f"{name}.score must be an integer from 0 to 100")
-        clean[name] = {"score": score, "reason": str(value.get("reason") or "")}
+        if not isinstance(value, CriterionScore):
+            value = CriterionScore.model_validate(value)  # direct callers; the tool has validated already
+        clean[name] = value.model_dump()
     failed = [n for n in wanted if n in clean and clean[n]["score"] < wanted[n]["threshold"]]
     missing = [n for n in wanted if n not in clean]
     if missing and not failed:
         raise ValueError(f"Score {', '.join(missing)} too: every criterion must pass to accept.")
     accept = not failed
-    limit = style.element_attempts if it.kind in project.ELEMENT_TYPES else style.attempts
+    limit = style.attempt_limit(it.kind)
     with Store(root) as db:
         input_hash = db.drawn_hash(it.target, seed)
         if input_hash is None:

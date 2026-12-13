@@ -4,23 +4,66 @@ Score every image a draw or edit returns, then call `check_quality`. The draw re
 lists the criteria to score for that image, in order, each with its `threshold` and the
 files to compare against (`against`). Look at those files, not at your memory of them.
 
-## Rules for every criterion
+## How to score a criterion
 
-* Look at the image itself. Reason first: write down what you actually see, then decide
-  the score. Never score before reasoning.
-* Be strict. Score 0-100, and reserve scores above 80 for an image you would publish in
-  this project without hesitation.
-* Judge only the criterion at hand. Each one names what to ignore because another
-  criterion scores it.
-* Score in the order style, elements, technical, scene, and stop at the first score under
-  its threshold: the image will be redrawn, so the rest are not needed.
+Every criterion is scored the same way, in this order. The order matters: the score must
+come out of the reasoning, never be decided first and justified afterwards.
+
+1. **Reasoning.** Walk the criterion's checklist below, step by step, and write down what
+   you actually see in the image and in the files you compare it with. Describe before you
+   judge.
+2. **Deviations.** List every way the image departs from what the criterion asks, each
+   with a severity from that criterion's severity table. List each flaw once, under the
+   criterion that owns it. When unsure between two severities, take the more severe one.
+3. **Score.** Only now pick the score, inside the band the deviations set (the shared
+   scale below), using the placement rule.
+
+`check_quality` refuses a score written before its reasoning, and a score outside the band
+its deviations set.
+
+Judge only the criterion at hand: each one names what to ignore because another criterion
+scores it. Score in the order style, elements, technical, scene, and stop at the first
+score under its threshold: the image will be redrawn, so the rest are not needed.
+
+## The shared scale
+
+The worst deviations set the band:
+
+| Deviations found | Band |
+|---|---|
+| none, after a careful look | 95-100 |
+| 1-2 minor | 85-94 |
+| 3 or more minor | 70-84 |
+| 1 major (and any minor) | 50-69 |
+| 2 or more major | 25-49 |
+| any critical | 0-24 |
+
+**Placement within the band.** Start at the middle of the band. Move toward the top when
+the deviations are small, peripheral (background, edges, small figures) and few for the
+band; move toward the bottom when they are large, central (the main subject, faces,
+hands in the foreground) or many for the band. Use 100 only when you compared every
+checklist item and found nothing at all.
+
+With the default thresholds (80, technical 70, description 89), an image passes with
+up to two minor deviations, may pass with three or more small ones, and never passes with
+a major one.
 
 ## Output shape for `check_quality`
 
+Write the fields of each criterion in this order: `reasoning`, `deviations`, `score`.
+
 ```json
 {
-  "style":     {"score": 85, "reason": "One sentence."},
-  "elements":  {"score": 62, "reason": "One sentence."}
+  "style": {
+    "reasoning": "Reference: graphite pencil, open sketchy contours of medium weight, no colour, light hatching for shadow, white paper. New image: graphite pencil, the same open contours and hatching, white paper; the hatching on the coat is denser and darker than anything in the reference.",
+    "deviations": [{"severity": "minor", "what": "denser, darker hatching on the coat"}],
+    "score": 90
+  },
+  "elements": {
+    "reasoning": "Mara's sheet: grey-haired woman in her sixties, slight build, long green coat with brass buttons, round glasses. In the scene she is the figure at the door: grey hair, slight build, round glasses, but the coat is red and knee length.",
+    "deviations": [{"severity": "major", "what": "Mara's coat is red and short instead of long and green"}],
+    "score": 58
+  }
 }
 ```
 
@@ -29,23 +72,28 @@ scored and pass. A failed criterion may be sent alone.
 
 ## style
 
-Compare the image with the style reference (the key art, or `style/reference.png`).
+Compare the image with the style reference: the key art for a scene of a project that has
+one, otherwise `style/reference.png`.
 
 Judge only style: medium, linework, palette, texture, lighting, and how the picture is
 rendered. The subject, characters, setting and composition are supposed to change. Do not
 lower the score because the images show different things.
 
-Reason in this order: the medium, linework and edges of the reference; its palette and
+Checklist (reasoning): the medium, linework and edges of the reference; its palette and
 how colour is applied; its surface texture and lighting; the same four in the new image;
-where the new image is the same hand and where it drifts (another medium, a smoother or
-more photographic render, a new palette, another line weight).
+where the new image is the same hand and where it drifts.
 
-100 means the same hand could have drawn both. A shift in medium, palette or rendering
-drops the score hard.
+| Severity | Means | Examples |
+|---|---|---|
+| minor | A local drift you see only side by side; the image still sits in the same series. | heavier lines in one area; one off-palette accent; one region shaded more smoothly |
+| major | One whole attribute has drifted; a viewer of the series would notice. | line weight changed throughout; palette warmer or more saturated overall; a different shading method; the paper or brush texture gone; dramatic lighting in a flat style |
+| critical | Another medium or rendering; it could not pass as the same hand. | photographic or 3D render for a pencil style; flat vector for watercolour; full colour for a monochrome style |
 
-## elements (scene)
+## elements (a scene or the key art)
 
-Compare the scene with the images of the elements it lists in `elements.json`.
+Compare the image with the images of the elements it lists in `elements.json`. For the
+key art, every scene inherits what it shows: count a changed colour or costume on a main
+character as major, not minor.
 
 Judge only identity, each element against its own image. For a character: face, age,
 build, hair or coat, skin, clothing and distinctive marks. For a background: the same
@@ -53,38 +101,44 @@ place, its layout, landmarks and materials. Pose, action, expression, viewpoint,
 and lighting are supposed to change. Do not lower the score for artistic style or for
 drawing defects: those are scored separately.
 
-Reason in this order: each element image (what makes it that one); where it appears in
-the scene, if it does; what matches and what makes it look like someone or somewhere
-else; any element missing from the scene.
+Checklist (reasoning), for each element: what makes it that one in its image; where it
+appears in the scene, if it does; each identity feature, matched or not.
 
-A missing element, or one that could not be the one in its image, drops the score hard.
-Clothing may shift a little with the scene, but the character must still be recognisable.
-100 means every element is unmistakably the same as its image.
+| Severity | Means | Examples |
+|---|---|---|
+| minor | A small feature is off; the element is still plainly the same one. | a slightly different shade of the same colour; hair a little longer; a small accessory missing; a button or stripe count off; a window moved in a background |
+| major | A defining feature is wrong, though the element can still be identified. | another hair or coat colour; a main clothing item changed or missing; a different age bracket or build; a distinctive mark gone; a background landmark missing or replaced |
+| critical | The element is missing, or reads as someone or somewhere else. | a listed character absent; a different face and body; the wrong place |
 
-## elements (an element's own image)
+## description (an element's own image)
 
-Compare the element's image with its own `prompt.md`. The threshold is stricter here,
-because every scene inherits this image's mistakes.
+Compare the element's image with its own `prompt.md`. Its threshold is usually higher
+than the scene ones, because every scene inherits this image's mistakes.
 
 Judge only the big facts the description actually names: for a character, broad age,
 build, colours, hair or coat, the clothes it lists and a mark it treats as theirs; for a
-background, the place, its main features and what it is made of. For a character, a
-single neutral standing figure on a plain background is required. A background must be
-empty of characters. Do not lower the score for artistic style or drawing defects.
+background, the place, its main features and what it is made of. Do not lower the score
+for a detail the description never mentions, for artistic style, or for drawing defects.
 
-A named fact that is missing, or drawn as something else (a white horse drawn brown, a
-red cloak left out), drops the score hard. Do not lower the score for a detail the
-description never mentions, or for a small feature that can change from picture to
-picture. A second figure on a character sheet, or a character in a background, drops it
-hard too.
+Checklist (reasoning): list every fact the description names; for each, what the image
+shows; then the format: a character is a single neutral standing figure on a plain
+background, a background is empty of characters.
 
-100 means the image is unmistakably what the description describes.
+| Severity | Means | Examples |
+|---|---|---|
+| minor | A named fact is there but approximate. | a red cloak drawn crimson; a named satchel shaped differently; a slightly unusual stance |
+| major | A named fact is missing or contradicted, or the format is off. | a white horse drawn brown; the red cloak left out; a child drawn as an adult; a pose that hides the outfit; a busy background behind a character |
+| critical | The wrong subject, or the format is broken. | a different creature or place; a second figure on a character sheet; a character in a background |
 
 ## technical
 
 The image alone.
 
-Judge only defects a viewer would notice. Reason in this order:
+Judge only defects a viewer would notice. A hand-drawn or sketchy medium is not a defect:
+rough pencil and open lines are fine when they are the style. Score the mistakes, not the
+medium.
+
+Checklist (reasoning), region by region (main subject, other figures, background):
 
 * Artefacts: extra or missing fingers, melted or fused hands, extra or missing limbs,
   wrong facial features, bodies merging into each other or into objects, smeared detail,
@@ -96,30 +150,34 @@ Judge only defects a viewer would notice. Reason in this order:
   and shadows that disagree, scale that does not work, cloth, hair, water or smoke that
   ignores gravity.
 
-A hand-drawn or sketchy medium is not a defect: rough pencil and open lines are fine when
-they are the style. Score the mistakes, not the medium.
-
-100 means nothing is wrong even under scrutiny. One obvious defect drops the score below
-50.
+| Severity | Means | Examples |
+|---|---|---|
+| minor | Seen only on close inspection, away from the focus. | a malformed hand on a small background figure; a small smear; a shadow at a slightly wrong angle; a faint AI sheen in one area |
+| major | Noticed at normal viewing. | an extra finger on a foreground hand; a limb fused with an object; legible pseudo-text; a floating object; plastic skin or glossy polish on the main subject |
+| critical | The image is broken. | the main character's face or anatomy mangled; bodies merged into one another; heavy tiling or seams; the AI look throughout |
 
 ## scene (a scene or the key art)
 
 Compare the image with its `prompt.md`.
 
 Judge only the depicted moment: who is there, what they are doing, and where it happens.
-A readable simplification is still the same moment. A different event, the wrong place or
-a missing main action drops the score hard. Do not lower the score for artistic style,
-for whether a face matches an element image, or for drawing defects: those are scored
-separately.
+A readable simplification is still the same moment. Do not lower the score for artistic
+style, for whether a face matches an element image, or for drawing defects: those are
+scored separately.
 
-Reason in this order: what the prompt says is happening, who is there and where; what the
-image actually shows; which of those match; what is missing or contradicted.
+Checklist (reasoning): what the prompt says is happening, who is there and where; what
+the image actually shows; which of those match; what is missing or contradicted.
 
-100 means a reader of the prompt would recognise this exact moment.
+| Severity | Means | Examples |
+|---|---|---|
+| minor | A secondary detail is off; the moment is unmistakable. | a named prop missing; a background detail different; a gesture or expression not quite as written |
+| major | Part of the moment is wrong; it takes effort to recognise. | a named character missing; the main action ambiguous or half done; the setting's main feature wrong; the wrong time of day when the prompt makes it matter |
+| critical | Another moment. | a different event; the wrong place; the main action missing |
 
 ## After the gate
 
-* Not accepted: the `reason` of a failed criterion tells you what to change. A broad
-  miss (wrong moment, wrong style) calls for a new seed or a reworded prompt; a local one
-  (a wrong colour on one character, one bad hand) for an edit.
+* Not accepted: the deviations of a failed criterion tell you what to change. A broad
+  miss (a critical deviation, or a wrong style or moment) calls for a new seed or a
+  reworded prompt; a local one (a wrong colour on one character, one bad hand) for an
+  edit.
 * `stop`: draw `best_seed` again to restore the best image.

@@ -2,7 +2,8 @@
 
 Google's and OpenAI's image models are both chat-completion models on
 OpenRouter that answer with `message.images`, so one request shape covers
-them. The request is the attached images, in order, then one text block.
+them. The request is one user message whose content interleaves text
+blocks and images, in the order given.
 Caching is the caller's job (`store.Store`).
 """
 
@@ -62,6 +63,27 @@ def _data_url(path: Path) -> str:
     return f"data:{media_type};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
 
 
+def message_content(parts: Sequence[str | Path]) -> list[dict]:
+    """The user message content for `parts`, checking the request layout first.
+
+    Every image must come right after a text block that describes it, and
+    the request must end with text (the rules, style and content). A request
+    that breaks this is a bug in its assembly (`request._parts`), so it is
+    refused before anything is sent.
+    """
+    if not parts or not isinstance(parts[-1], str):
+        raise ValueError("Malformed image request: it must end with a text block.")
+    for n, part in enumerate(parts):
+        if isinstance(part, Path) and (n == 0 or not isinstance(parts[n - 1], str) or not parts[n - 1].strip()):
+            raise ValueError(f"Malformed image request: image {part} has no description right before it.")
+        if not isinstance(part, (str, Path)):
+            raise ValueError(f"Malformed image request: unexpected part {part!r}.")
+    return [
+        {"type": "image_url", "image_url": {"url": _data_url(p)}} if isinstance(p, Path) else {"type": "text", "text": p}
+        for p in parts
+    ]
+
+
 def _download(url: str, client: httpx.Client) -> bytes:
     """The bytes of a returned image, from a `data:` URL or over HTTP."""
     if url.startswith("data:"):
@@ -73,8 +95,7 @@ def _download(url: str, client: httpx.Client) -> bytes:
 
 def generate(
     model: str,
-    text: str,
-    images: Sequence[Path],
+    parts: Sequence[str | Path],
     aspect_ratio: str,
     seed: int,
     quality: str | None = None,
@@ -82,13 +103,15 @@ def generate(
 ) -> tuple[bytes, float | None]:
     """One image. Returns its bytes and the cost in credits (None when not reported).
 
+    `parts` is the message content in order: a `str` is a text block, a
+    `Path` an attached image.
+
     Raises `ImageGenError`; `blocked` tells a refusal from other failures.
     """
     key = config.api_key()
     if not key:
         raise ImageGenError("No OpenRouter key. Set OPENROUTER_API_KEY in the MCP server config.")
-    content: list[dict] = [{"type": "image_url", "image_url": {"url": _data_url(Path(p))}} for p in images]
-    content.append({"type": "text", "text": text})
+    content = message_content(parts)
     body: dict = {
         "model": model,
         "messages": [{"role": "user", "content": content}],

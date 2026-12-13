@@ -9,7 +9,7 @@ my_style/
   model.json           {"model", "quality", "max_reference_images", "reference_order"}
   size.json            {"width", "height"}
   normalization.json   measured constants plus "enabled", "is_monochrome", "transparent"
-  quality.json         {"thresholds": {...}, "attempts", "element_attempts"}
+  quality.json         {"scene_thresholds": {...}, "reference_thresholds": {...}, "scene_attempts", "reference_attempts"}
   reference.png        one image that shows the style
   samples/             test images from draw_style_sample
 ```
@@ -53,10 +53,14 @@ needed; `get_style` checks them.
    * `is_monochrome: true` also tells the prompting rules to avoid colour words.
    * `transparent: true` makes the background transparent (sprites, icons, stickers, UI
      assets). The style should then draw subjects on a plain flat background.
-5. **Choose thresholds** (`quality_rules`). Defaults: style 80, elements 80, scene 80,
-   technical 70, `attempts` 5, `element_attempts` 15. Raise a bar the style needs most,
-   lower technical for loose sketchy styles that the scorer misreads, and set a criterion
-   to `null` to skip it. Element images get a stricter elements bar automatically.
+5. **Choose thresholds** (`quality_rules`), two sets. `scene_thresholds` (scenes) default
+   to style 80, elements 80, technical 70, scene 80. `reference_thresholds` (the reference
+   items: elements, which use style, description and technical, and the key art, which
+   uses style, elements, technical and scene) default to style 80, elements 89,
+   description 89, technical 70, scene 89. `scene_attempts` 5, `reference_attempts` 15.
+   Keep the reference bars high: every scene inherits the mistakes of an element image
+   and of the key art. Raise a bar the style needs most, lower technical for loose
+   sketchy styles that the scorer misreads, and set a criterion to `null` to skip it.
 6. **Test** with `draw_style_sample` on two or three different subjects (a character, a
    place, an object). Look at each sample against the reference. If they drift, sharpen
    the paragraph where they drift and draw again (another seed, or the same seed after

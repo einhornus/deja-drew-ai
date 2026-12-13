@@ -53,10 +53,10 @@ story.md, in the style in styles/monochrome_sketch".
 * **Style**: a folder (`prompt.md`, `model.json`, `size.json`, `normalization.json`,
   `quality.json`, `reference.png`) describing a look in general. Reusable across projects.
 * **Project**: a folder holding a copy of the style and everything drawn in it:
-  * optional **key art**: one picture that fixes this project's look and becomes the style
-    reference of every other image;
   * **elements**: things that recur and must look the same each time, either a `character`
     or a `background`, each with a reference image;
+  * optional **key art**: one picture of the main elements together that fixes this
+    project's look; drawn after the elements, it becomes the style reference of every scene;
   * **boards** of **scenes**: a scene is one final image, with a prompt, the elements in it,
     an optional sketch and an optional size.
 * Every draw takes a seed. Results are cached in `<project>/.dejadrew/cache.sqlite` by the
@@ -69,8 +69,8 @@ A project on disk:
 ```
 my_project/
   style/                    the project's copy of the style
-  key_art/                  prompt.md, sketch.png?, image.png
   elements/<name>/          meta.json, prompt.md, sketch.png?, image.png
+  key_art/                  prompt.md, elements.json, sketch.png?, image.png
   boards/<board>/<scene>/   prompt.md, elements.json, sketch.png?, size.json?, image.png
   .dejadrew/cache.sqlite    image cache, draw log, scores, spend
 ```
@@ -92,7 +92,7 @@ Pass its path to `create_project`, or have the agent build a new one
 |---|---|
 | Style | `get_style`, `create_style`, `measure`, `draw_style_sample` |
 | Project | `create_project`, `set_key_art`, `add_element`, `add_board`, `add_scene`, `set_sketch`, `preview_request` |
-| Drawing | `draw_key_art`, `draw_element`, `draw_scene`, `edit_element`, `edit_scene`, `normalize` |
+| Drawing | `draw_key_art`, `draw_element`, `draw_scene`, `edit_key_art`, `edit_element`, `edit_scene`, `normalize` |
 | Quality | `check_quality`, `get_status`, `get_history` |
 
 ## Agent guides

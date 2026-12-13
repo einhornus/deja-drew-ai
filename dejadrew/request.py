@@ -5,14 +5,18 @@ Everything else is fixed here, so the same inputs always give the same
 request and the same cache key.
 
 Images, in the style's `reference_order` (an edit's current image first):
-    style       key_art/image.png, else style/reference.png (key art itself
-                always uses style/reference.png)
-    background  the image.png of each background element of a scene
-    character   the image.png of each character element of a scene
+    style       for a scene, key_art/image.png once drawn; for anything
+                else, and a scene of a project without key art,
+                style/reference.png
+    background  the image.png of each background element in the
+                elements.json of a scene or of the key art
+    character   the image.png of each character element, likewise
     sketch      the item's own sketch.png
 
-Text: one label line per image, the general rules, the type rules,
-"Artistic style:" and style/prompt.md, then the content last.
+The request interleaves text and images: an intro line, then for each
+image a "# Reference image N of M: <title>" heading and a note on what it is
+for, followed by the image itself, with a "---" line closing it off; then "# Rules" (general and type rules),
+"# Artistic style" (style/prompt.md), and the content last.
 """
 
 from __future__ import annotations
@@ -49,19 +53,43 @@ TYPE_RULES = {
         "landmarks it does not mention."
     ),
     "scene": (
-        "Draw each named element as it looks in its reference image: a "
-        "character keeps the same design, proportions, colours and clothing; "
-        "a background is the same place. Pose, expression, viewpoint, "
-        "distance and lighting follow the scene."
+        "Make one new drawing of the scene. Its characters are the ones in "
+        "the character reference images, every one of them, plus any the "
+        "scene names. Each named element must be recognizably the one in its "
+        "reference image: the same character, the same place. Pose, "
+        "expression, viewpoint, distance and lighting follow the scene."
     ),
 }
 
-STYLE_LABEL = (
-    "the style reference, for style only: match its medium, line, palette and "
-    "rendering; do not copy its subject, characters or composition"
+# A reference image: (title, note, path). The title names it in its heading,
+# the note says what it is for; both come just before the image.
+Ref = tuple[str, str, Path]
+Part = str | Path  # a text block or an image, in send order
+
+STYLE_REF = (
+    "style reference",
+    "Shows how pictures in this project are drawn: match its medium, line, palette and rendering. "
+    "Only its drawing style carries over. Who and what appear in the picture, and where, come from "
+    "the other reference images and the description below.",
 )
-SKETCH_LABEL = "a composition sketch: follow its layout, poses and framing, not its rendering"
-EDIT_LABEL = "the current picture to edit: keep it as it is except for the change asked for at the end"
+ELEMENT_NOTES = {
+    "character": (
+        "Shows how this character looks. This character appears in the new drawing: the same "
+        "character, recognizable at a glance, with the same look. Pose, expression and action "
+        "follow the description below."
+    ),
+    "background": (
+        "Shows the place where the scene is set. In the new drawing this place is recognizable by "
+        "its landmarks, seen from the scene's own viewpoint and framing, which follow the "
+        "description below."
+    ),
+}
+KIND_WORDS = {"character": "character", "background": "place"}  # an element kind, as its title names it
+SKETCH_REF = ("composition sketch", "Follow its layout, poses and framing, not its rendering.")
+EDIT_REF = (
+    "the current picture",
+    "This is the picture to edit: keep it as it is except for the change asked for at the end.",
+)
 
 
 @dataclass(frozen=True)
@@ -70,8 +98,8 @@ class Request:
 
     model: str
     quality: str | None
-    text: str
-    images: list[tuple[str, Path]]  # (label, path), in attach order
+    parts: list[Part]  # text blocks and images, in send order
+    images: list[tuple[str, Path]]  # (title, path), in attach order
     size: tuple[int, int]
     input_hash: str  # what the item is drawn from: no seed, no edit
 
@@ -79,8 +107,13 @@ class Request:
     def aspect_ratio(self) -> str:
         return aspect_ratio(*self.size)
 
+    @property
+    def text(self) -> str:
+        """The request as readable text, each image shown as `[image N: path]` where it is sent."""
+        return render(self.parts)
+
     def cache_key(self, seed: int) -> str:
-        return _hash(self.model, self.quality, self.text, [p for _, p in self.images], self.size, seed)
+        return _hash(self.model, self.quality, self.parts, self.size, seed)
 
     def describe(self) -> dict:
         return {
@@ -94,18 +127,35 @@ class Request:
         }
 
 
+def render(parts: list[Part], show=str) -> str:
+    """`parts` as readable text: each image as `[image N: <show(path)>]` on the line right
+    under its description, then a blank line before the next block."""
+    out, n = "", 0
+    for part in parts:
+        if isinstance(part, Path):
+            n += 1
+            out += f"\n[image {n}: {show(part)}]"
+        else:
+            out += ("\n\n" if out else "") + part
+    return out
+
+
 def style_image(project_root: Path, style: Style, it: Item) -> Path:
-    """The style reference for `it`: the key art once drawn, else style/reference.png."""
+    """The style reference for `it`: for a scene, the key art once drawn; else style/reference.png.
+
+    Elements and the key art always use style/reference.png: the key art is
+    drawn from the elements, so they cannot depend on it.
+    """
     key_art = project_root / "key_art" / "image.png"
-    if it.kind != "key_art" and key_art.is_file():
+    if it.kind == "scene" and key_art.is_file():
         return key_art
     return style.reference
 
 
 def build(project_root: Path, style: Style, it: Item, instruction: str | None = None) -> Request:
     """The request for `it`. With `instruction`, an edit of its current image."""
-    groups: dict[str, list[tuple[str, Path]]] = {
-        "style": [(STYLE_LABEL, style_image(project_root, style, it))],
+    groups: dict[str, list[Ref]] = {
+        "style": [(*STYLE_REF, style_image(project_root, style, it))],
         "background": [],
         "character": [],
         "sketch": [],
@@ -114,9 +164,10 @@ def build(project_root: Path, style: Style, it: Item, instruction: str | None = 
         element = project.item(project_root, f"elements/{name}")
         if not element.image.is_file():
             raise ValueError(f"Element {name} has no image yet: draw it first with draw_element.")
-        groups[element.kind].append((f"{project.display(name)} ({element.kind})", element.image))
+        title = f"{project.display(name)} ({KIND_WORDS[element.kind]})"
+        groups[element.kind].append((title, ELEMENT_NOTES[element.kind], element.image))
     if it.sketch.is_file():
-        groups["sketch"].append((SKETCH_LABEL, it.sketch))
+        groups["sketch"].append((*SKETCH_REF, it.sketch))
     return _request(style, it.kind, _content(it), groups, project.size(project_root, style, it), instruction, it.image)
 
 
@@ -124,8 +175,8 @@ def sample(style: Style, subject: str) -> Request:
     """A test subject drawn in the style, with style/reference.png as the style image."""
     if not subject.strip():
         raise ValueError("subject is empty")
-    groups = {"style": [(STYLE_LABEL, style.reference)]}
-    return _request(style, "sample", f"Subject to draw:\n{subject.strip()}", groups, (style.width, style.height))
+    groups = {"style": [(*STYLE_REF, style.reference)]}
+    return _request(style, "sample", f"# Subject to draw\n{subject.strip()}", groups, (style.width, style.height))
 
 
 def _content(it: Item) -> str:
@@ -133,64 +184,88 @@ def _content(it: Item) -> str:
     prompt = it.prompt()
     name = project.display(it.target.split("/")[-1])
     if it.kind == "character":
-        return f"Character to draw: {name}.\nAppearance:\n{prompt}"
+        return f"# Character to draw: {name}\nAppearance:\n{prompt}"
     if it.kind == "background":
-        return f"Background to draw: {name}.\n{prompt}"
-    if it.kind == "scene":
-        return f"Scene to draw:\n{prompt}"
-    return f"Picture to draw:\n{prompt}"
+        return f"# Background to draw: {name}\n{prompt}"
+    if it.kind in ("scene", "key_art"):
+        return f"# Scene to draw\n{prompt}"
+    return f"# Picture to draw\n{prompt}"
 
 
 def _request(
     style: Style,
     kind: str,
     content: str,
-    groups: dict[str, list[tuple[str, Path]]],
+    groups: dict[str, list[Ref]],
     size: tuple[int, int],
     instruction: str | None = None,
     current: Path | None = None,
 ) -> Request:
-    """Order the image groups, assemble the text, and apply the edit and the image cap."""
-    images = [entry for group in style.reference_order for entry in groups.get(group, [])]
-    text = _text(style, kind, images, content)
-    input_hash = _hash(style.model, style.quality, text, [p for _, p in images], size)
+    """Order the image groups, assemble the parts, and apply the edit and the image cap."""
+    refs = [ref for group in style.reference_order for ref in groups.get(group, [])]
+    parts = _parts(style, kind, refs, content)
+    input_hash = _hash(style.model, style.quality, parts, size)
     if instruction is not None:
         if not instruction.strip():
             raise ValueError("instruction is empty")
         if current is None or not current.is_file():
             raise ValueError("There is no image to edit yet: draw it first.")
-        images = [(EDIT_LABEL, current), *images]
-        text = _text(style, kind, images, f"{content}\n\nChange to make in image 1:\n{instruction.strip()}")
+        refs = [(*EDIT_REF, current), *refs]
+        parts = _parts(style, kind, refs, f"{content}\n\n# Change to make in reference image 1\n{instruction.strip()}")
+    images = [(title, path) for title, _, path in refs]
     if len(images) > style.max_reference_images:
-        listed = "; ".join(f"{n}. {label}" for n, (label, _) in enumerate(images, 1))
+        listed = "; ".join(f"{n}. {title}" for n, (title, _) in enumerate(images, 1))
         raise ValueError(
             f"This request attaches {len(images)} images and style/model.json allows "
             f"{style.max_reference_images}. Drop {len(images) - style.max_reference_images}: remove "
             f"elements from elements.json or the sketch, or raise max_reference_images. Attached: {listed}"
         )
-    return Request(style.model, style.quality, text, images, size, input_hash)
+    return Request(style.model, style.quality, parts, images, size, input_hash)
 
 
-def _text(style: Style, kind: str, images: list[tuple[str, Path]], content: str) -> str:
-    """Join image labels, general rules, type rules, the style paragraph and the content."""
-    parts = []
-    if images:
-        parts.append("\n".join(f"Image {n} is {label}." for n, (label, _) in enumerate(images, 1)))
-    parts.append(RULES)
-    if kind in TYPE_RULES:
-        parts.append(TYPE_RULES[kind])
-    parts.append(f"Artistic style:\n{style.prompt}")
-    parts.append(content)
-    return "\n\n".join(parts)
+def _parts(style: Style, kind: str, refs: list[Ref], content: str) -> list[Part]:
+    """Each reference as its heading and note, then the image; then rules, style and content.
+
+    A `---` line opens every block that follows an image, so each image is
+    closed off from the next description and stays with its own.
+    """
+    parts: list[Part] = []
+    total = len(refs)
+    for n, (title, note, path) in enumerate(refs, 1):
+        block = f"# Reference image {n} of {total}: {title}\n{note}"
+        if n == 1:
+            intro = (
+                "You get one reference image, right after its description. It is a guide for "
+                "one new drawing, described at the end."
+                if total == 1
+                else f"You get {total} reference images, each right after its description. They are "
+                "guides for one new drawing, described at the end."
+            )
+            block = f"{intro}\n\n{block}"
+        else:
+            block = f"---\n\n{block}"
+        parts += [block, path]
+    rules = [RULES]
+    type_rules = TYPE_RULES.get("scene" if kind == "key_art" else kind)
+    if type_rules:
+        rules.append(type_rules)
+    parts.append(("---\n\n" if refs else "") + "\n\n".join([
+        "# Rules\n" + "\n\n".join(rules),
+        f"# Artistic style\n{style.prompt}",
+        content,
+    ]))
+    return parts
 
 
-def _hash(model, quality, text, paths, size, seed=None) -> str:
-    """SHA-256 over the model, quality, text, image bytes, size and (optionally) the seed."""
+def _hash(model, quality, parts, size, seed=None) -> str:
+    """SHA-256 over the model, quality, parts (text, and image bytes in place), size and (optionally) the seed."""
     payload = {
         "model": model,
         "quality": quality,
-        "text": text,
-        "images": [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths],
+        "parts": [
+            {"image": hashlib.sha256(p.read_bytes()).hexdigest()} if isinstance(p, Path) else {"text": p}
+            for p in parts
+        ],
         "size": list(size),
     }
     if seed is not None:

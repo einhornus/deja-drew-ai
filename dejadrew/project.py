@@ -1,9 +1,11 @@
 """A project folder: the style copy, key art, elements and boards of scenes.
 
     <project>/style/                      copy of the style folder
-    <project>/key_art/prompt.md           optional; drawn first
     <project>/elements/<name>/meta.json   {"type": "character" | "background"}
     <project>/elements/<name>/prompt.md
+    <project>/key_art/prompt.md, elements.json
+                                          optional; drawn after its elements,
+                                          before any scene
     <project>/boards/<board>/size.json    optional size override
     <project>/boards/<board>/<scene>/prompt.md, elements.json, size.json?
     every item folder: sketch.png? image.png?
@@ -56,8 +58,8 @@ class Item:
         return text
 
     def elements(self) -> list[str]:
-        """Element names in a scene's elements.json."""
-        if self.kind != "scene":
+        """Element names in the elements.json of a scene or of the key art."""
+        if self.kind not in ("scene", "key_art"):
             return []
         return read_json(self.dir / "elements.json", [])
 
@@ -107,12 +109,12 @@ def item(project_root: Path, target: str) -> Item:
 
 
 def items(project_root: Path) -> list[Item]:
-    """Every item, in the order of work: key art, elements, scenes."""
+    """Every item, in the order of work: elements, key art, scenes."""
     out: list[Item] = []
-    if (project_root / "key_art" / "prompt.md").is_file():
-        out.append(item(project_root, "key_art"))
     for folder in sorted((project_root / "elements").glob("*/meta.json")):
         out.append(item(project_root, f"elements/{folder.parent.name}"))
+    if (project_root / "key_art" / "prompt.md").is_file():
+        out.append(item(project_root, "key_art"))
     for folder in sorted((project_root / "boards").glob("*/*/prompt.md")):
         out.append(item(project_root, f"boards/{folder.parent.parent.name}/{folder.parent.name}"))
     return out
@@ -156,9 +158,18 @@ def create(path: str | Path, style_path: str | Path) -> Path:
     return project_root
 
 
-def set_key_art(project_root: Path, prompt: str) -> Item:
-    """Write key_art/prompt.md."""
-    _write_prompt(project_root / "key_art", prompt)
+def set_key_art(project_root: Path, prompt: str, elements: list[str]) -> Item:
+    """Write key_art/prompt.md and elements.json.
+
+    The key art shows the project's elements, so it lists at least one, and
+    every listed element must already exist.
+    """
+    names = _element_names(project_root, elements)
+    if not names:
+        raise ValueError("The key art shows the project's elements: list at least one.")
+    folder = project_root / "key_art"
+    _write_prompt(folder, prompt)
+    write_json(folder / "elements.json", names)
     return item(project_root, "key_art")
 
 
@@ -196,12 +207,7 @@ def add_scene(
     board_dir = project_root / "boards" / slug(board, "board")
     if not board_dir.is_dir():
         raise ValueError(f"No board {board!r}. Add it with add_board.")
-    names = [slug(n, "element") for n in elements]
-    unknown = [n for n in names if not (project_root / "elements" / n / "meta.json").is_file()]
-    if unknown:
-        raise ValueError(f"Unknown elements: {', '.join(unknown)}. Add them with add_element first.")
-    if len(set(names)) != len(names):
-        raise ValueError("elements lists a name twice")
+    names = _element_names(project_root, elements)
     folder = board_dir / slug(scene, "scene")
     _write_prompt(folder, prompt)
     write_json(folder / "elements.json", names)
@@ -247,6 +253,17 @@ def write_json(path: Path, data) -> None:
     """Write `data` as indented UTF-8 JSON, creating parent folders."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _element_names(project_root: Path, elements: list[str]) -> list[str]:
+    """Validate an elements list: slugs of existing elements, each once."""
+    names = [slug(n, "element") for n in elements]
+    unknown = [n for n in names if not (project_root / "elements" / n / "meta.json").is_file()]
+    if unknown:
+        raise ValueError(f"Unknown elements: {', '.join(unknown)}. Add them with add_element first.")
+    if len(set(names)) != len(names):
+        raise ValueError("elements lists a name twice")
+    return names
 
 
 def _write_prompt(folder: Path, prompt: str) -> None:

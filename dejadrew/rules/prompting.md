@@ -1,8 +1,8 @@
 # Writing prompts
 
-You write only the content: what the picture shows. The server adds the reference image
-labels, the rules (no text in images), the type rules (character sheet, empty background,
-draw elements as in their images), and the style paragraph. So a prompt never describes
+You write only the content: what the picture shows. The server adds a titled block right
+before each reference image, the rules (no text in images), the type rules (character
+sheet, empty background, draw elements as in their images), and the style paragraph. So a prompt never describes
 the style, and a scene prompt never describes how an element looks.
 
 Use `preview_request` to see the full request a prompt ends up in.
@@ -38,7 +38,7 @@ A detailed description of the scene itself, and nothing else:
 
 * who is there, what each one is doing, where they are, the objects that matter, and how
   the moment is arranged in the frame. As long as the moment needs, and no longer;
-* name the elements exactly as their reference labels name them: the slug with `_` and
+* name the elements exactly as their reference titles name them: the slug with `_` and
   `-` read as spaces and a capital first letter (`fox_winter` is "Fox winter");
 * name only the elements that are visible, and list exactly those in `elements`.
   Mentioned-only or offstage characters stay out; a picture of a place or an object may
@@ -53,11 +53,19 @@ A detailed description of the scene itself, and nothing else:
 
 ## Key art prompt (`set_key_art`)
 
-Pick an iconic moment a viewer would recognise as this project's image: a key scene, a
-gathering, a departure, one that puts as many main characters as it can honestly hold in
-one clear setting with one action. Describe it like a scene. The key art is drawn before
-the elements exist, so describe the characters' big facts briefly here, matching what the
-element prompts will say.
+The key art is a showcase of the project's elements: the one picture that shows its main
+characters, and its main place when it has one, together in the style. Every scene takes
+its look from it, so it must hold the elements that matter.
+
+* Pick an iconic moment a viewer would recognise as this project's image: a key scene, a
+  gathering, a departure. Put in as many main characters as it can honestly hold in one
+  clear setting with one action, each large enough to read: two to four is usually right.
+* Show each character whole or nearly whole and clearly seen, face visible, not cut by
+  the frame or hidden behind another; the scenes will copy how they look here.
+* Write it like a scene prompt (below): name the elements exactly as their reference titles do,
+  list exactly the visible ones in `elements`, and do not describe how they look: their
+  images are attached.
+* Draw it after its elements are accepted.
 
 ## Boards
 

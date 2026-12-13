@@ -5,8 +5,10 @@
     size.json           {"width", "height"}
     normalization.json  `normalize.DrawingStyle` keys plus "enabled",
                         "is_monochrome" and "transparent"
-    quality.json        {"thresholds": {style, elements, scene, technical},
-                         "attempts", "element_attempts"}
+    quality.json        {"scene_thresholds": {style, elements, technical, scene},
+                         "reference_thresholds": {style, elements, description,
+                                                  technical, scene},
+                         "scene_attempts", "reference_attempts"}
     reference.png       the style in general
 
 `load` parses and validates the folder strictly. `write` creates one,
@@ -29,7 +31,24 @@ from .normalize import DrawingStyle
 
 QUALITIES = ("auto", "low", "medium", "high")
 GROUPS = ("style", "background", "character", "sketch")
-CRITERIA = ("style", "elements", "technical", "scene")  # scoring order
+# Reference items are the images other images are drawn from: the elements
+# (characters and backgrounds) and the key art. Every scene depends on them,
+# so they take the stricter reference thresholds and the larger attempt limit.
+REFERENCE_KINDS = ("character", "background", "key_art")
+# The criteria each threshold set of quality.json names, in scoring order.
+# Elements use style, description and technical of the reference set; the key
+# art uses style, elements, technical and scene.
+THRESHOLD_SETS = {
+    "scene_thresholds": ("style", "elements", "technical", "scene"),
+    "reference_thresholds": ("style", "elements", "description", "technical", "scene"),
+}
+ATTEMPT_KEYS = ("scene_attempts", "reference_attempts")
+# quality.json keys of earlier versions, and what replaced them.
+_RENAMED = {
+    "element_thresholds": "reference_thresholds",
+    "attempts": "scene_attempts",
+    "element_attempts": "reference_attempts",
+}
 
 DEFAULT_MODEL = {
     "model": "google/gemini-3-pro-image",
@@ -39,9 +58,10 @@ DEFAULT_MODEL = {
 }
 DEFAULT_NORMALIZATION = {"enabled": False, "is_monochrome": False, "transparent": False}
 DEFAULT_QUALITY = {
-    "thresholds": {"style": 80, "elements": 80, "scene": 80, "technical": 70},
-    "attempts": 5,
-    "element_attempts": 15,
+    "scene_thresholds": {"style": 80, "elements": 80, "technical": 70, "scene": 80},
+    "reference_thresholds": {"style": 80, "elements": 89, "description": 89, "technical": 70, "scene": 89},
+    "scene_attempts": 5,
+    "reference_attempts": 15,
 }
 
 # OpenRouter image_config accepts these ratios. A size is snapped to the
@@ -65,13 +85,22 @@ class Style:
     drawing: DrawingStyle | None  # None when normalization is disabled
     monochrome: bool
     transparent: bool
-    thresholds: dict[str, int | None]
-    attempts: int
-    element_attempts: int
+    scene_thresholds: dict[str, int | None]  # scenes
+    reference_thresholds: dict[str, int | None]  # elements and key art
+    scene_attempts: int
+    reference_attempts: int
 
     @property
     def reference(self) -> Path:
         return self.path / "reference.png"
+
+    def thresholds(self, kind: str) -> dict[str, int | None]:
+        """The threshold set for an item kind: reference items, else scenes."""
+        return self.reference_thresholds if kind in REFERENCE_KINDS else self.scene_thresholds
+
+    def attempt_limit(self, kind: str) -> int:
+        """The attempt limit of a QC round for an item kind."""
+        return self.reference_attempts if kind in REFERENCE_KINDS else self.scene_attempts
 
     def describe(self) -> dict:
         """The parsed files, as JSON, for `get_style`."""
@@ -84,11 +113,6 @@ class Style:
             "quality": _read(self.path / "quality.json"),
             "reference": str(self.reference),
         }
-
-
-def portrait_threshold(mark: int) -> int:
-    """Appearance bar for an element's own image: `sqrt(mark/100)*100`, stricter than `mark`."""
-    return max(0, min(100, round(math.sqrt(mark / 100) * 100)))
 
 
 def aspect_ratio(width: int, height: int) -> str:
@@ -137,7 +161,7 @@ def load(path: str | Path) -> Style:
 
     width, height = parse_size(_read(folder / "size.json"), str(folder / "size.json"))
     drawing, monochrome, transparent = _normalization(folder / "normalization.json")
-    thresholds, attempts, element_attempts = _quality_rules(folder / "quality.json")
+    scene_thresholds, reference_thresholds, scene_attempts, reference_attempts = _quality_rules(folder / "quality.json")
     return Style(
         path=folder,
         prompt=prompt,
@@ -150,9 +174,10 @@ def load(path: str | Path) -> Style:
         drawing=drawing,
         monochrome=monochrome,
         transparent=transparent,
-        thresholds=thresholds,
-        attempts=attempts,
-        element_attempts=element_attempts,
+        scene_thresholds=scene_thresholds,
+        reference_thresholds=reference_thresholds,
+        scene_attempts=scene_attempts,
+        reference_attempts=reference_attempts,
     )
 
 
@@ -178,7 +203,10 @@ def write(
     _write(folder / "size.json", {"width": width, "height": height})
     _write(folder / "normalization.json", {**DEFAULT_NORMALIZATION, **(normalization or {})})
     rules = {**DEFAULT_QUALITY, **(quality_rules or {})}
-    rules["thresholds"] = {**DEFAULT_QUALITY["thresholds"], **(rules.get("thresholds") or {})}
+    for key in THRESHOLD_SETS:
+        given = rules.get(key)
+        if given is None or isinstance(given, dict):  # anything else is left for load() to report
+            rules[key] = {**DEFAULT_QUALITY[key], **(given or {})}
     _write(folder / "quality.json", rules)
     target = folder / "reference.png"
     if source.resolve() != target:
@@ -227,28 +255,40 @@ def _quality(where: Path, raw, model: str) -> str | None:
     return raw.strip().lower()
 
 
-def _quality_rules(where: Path) -> tuple[dict[str, int | None], int, int]:
-    """Parse quality.json: thresholds per criterion, attempts, element_attempts."""
+def _quality_rules(where: Path) -> tuple[dict[str, int | None], dict[str, int | None], int, int]:
+    """Parse quality.json: scene_thresholds, reference_thresholds, scene_attempts, reference_attempts."""
     data = _read(where)
-    raw = data.get("thresholds") or {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"{where} thresholds must be an object")
-    unknown = sorted(set(raw) - set(CRITERIA))
+    old = [k for k in _RENAMED if k in data]
+    if old:
+        raise ValueError(f"{where} uses old keys: rename "
+                         + ", ".join(f"{k} to {_RENAMED[k]}" for k in old)
+                         + " (reference_thresholds also take elements and scene, for the key art)")
+    unknown = sorted(set(data) - set(THRESHOLD_SETS) - set(ATTEMPT_KEYS))
     if unknown:
-        raise ValueError(f"{where} thresholds has unknown keys: {', '.join(unknown)}")
-    thresholds: dict[str, int | None] = {}
-    for name in CRITERIA:
-        value = raw.get(name)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100):
-            raise ValueError(f"{where} thresholds.{name} must be an integer from 0 to 100, or null")
-        thresholds[name] = value
+        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} "
+                         f"(thresholds go in {' and '.join(THRESHOLD_SETS)})")
+    sets = []
+    for key, allowed in THRESHOLD_SETS.items():
+        raw = data.get(key)
+        if not isinstance(raw, dict):
+            raise ValueError(f"{where} needs {key}, an object of thresholds for {', '.join(allowed)}")
+        extra = sorted(set(raw) - set(allowed))
+        if extra:
+            raise ValueError(f"{where} {key} has unknown keys: {', '.join(extra)}")
+        thresholds: dict[str, int | None] = {}
+        for name in allowed:
+            value = raw.get(name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100):
+                raise ValueError(f"{where} {key}.{name} must be an integer from 0 to 100, or null")
+            thresholds[name] = value
+        sets.append(thresholds)
     counts = []
-    for key in ("attempts", "element_attempts"):
+    for key in ATTEMPT_KEYS:
         value = data.get(key, DEFAULT_QUALITY[key])
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"{where} {key} must be a positive integer")
         counts.append(value)
-    return thresholds, counts[0], counts[1]
+    return sets[0], sets[1], counts[0], counts[1]
 
 
 def _normalization(where: Path) -> tuple[DrawingStyle | None, bool, bool]:

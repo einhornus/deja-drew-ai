@@ -98,7 +98,8 @@ def create_style(
     """Write and validate a style folder. `prompt` is the style paragraph and names no subject.
     `quality` (low|medium|high|auto) is required for OpenAI image models, else null.
     `reference_image` is copied to reference.png. `normalization` takes the keys `measure` returns plus
-    enabled, is_monochrome, transparent; `quality_rules` takes thresholds, attempts, element_attempts.
+    enabled, is_monochrome, transparent; `quality_rules` takes
+    scene_thresholds, reference_thresholds, scene_attempts, reference_attempts.
     Missing settings get defaults (normalization disabled). Follow dejadrew://guide/style-creation."""
     return styles.write(path, prompt, width, height, model, quality, reference_image, normalization,
                         quality_rules).describe()
@@ -129,10 +130,11 @@ def create_project(path: str, style_path: str) -> dict:
 
 
 @tool()
-def set_key_art(project: str, prompt: str) -> dict:
-    """Write key_art/prompt.md: what the project's key art shows. Draws nothing. Once it exists,
-    the key art must be drawn before any element or scene. See dejadrew://guide/prompting."""
-    it = projects.set_key_art(projects.root(project), prompt)
+def set_key_art(project: str, prompt: str, elements: list[str]) -> dict:
+    """Write key_art/prompt.md and elements.json: the scene the project's key art shows and the
+    elements in it (at least one, each already added). Draws nothing. Draw it once those elements are
+    accepted; once it exists, scenes refuse to draw until it is drawn. See dejadrew://guide/prompting."""
+    it = projects.set_key_art(projects.root(project), prompt, elements)
     return {"status": "ok", "target": it.target, "path": str(it.prompt_file)}
 
 
@@ -178,11 +180,12 @@ def set_sketch(project: str, target: str, image_path: str) -> dict:
 
 
 @tool()
-def preview_request(project: str, target: str) -> dict:
-    """Return the assembled request for a target (text, images in order, size, model) without drawing."""
+def preview_request(project: str, target: str, instruction: str | None = None) -> dict:
+    """Return the assembled request for a target (text with each image where it is attached, images in
+    order, size, model) without drawing. With `instruction`, the request an edit would send."""
     root = projects.root(project)
     style = styles.load(root / "style")
-    return {"status": "ok", **request.build(root, style, projects.item(root, target)).describe()}
+    return {"status": "ok", **request.build(root, style, projects.item(root, target), instruction).describe()}
 
 
 # --- drawing -----------------------------------------------------------------
@@ -195,7 +198,8 @@ _DRAW_NOTE = (
 )
 
 
-@tool(structured=False, description="Draw key_art/image.png, the project's style reference." + _DRAW_NOTE)
+@tool(structured=False, description="Draw key_art/image.png, the style reference of every scene, with its "
+      "elements' images attached." + _DRAW_NOTE)
 def draw_key_art(project: str, seed: int) -> list:
     return _drawn(*drawing.draw(project, "key_art", seed))
 
@@ -213,6 +217,11 @@ def draw_scene(project: str, board: str, scene: str, seed: int) -> list:
 
 _EDIT = ("Image-to-image: change the {}'s current image.png by `instruction`, with the same references. "
          "Use it for a local fix; redraw (maybe with a reworded prompt) for a broad one.")
+
+
+@tool(structured=False, description=_EDIT.format("key art") + _DRAW_NOTE)
+def edit_key_art(project: str, instruction: str, seed: int) -> list:
+    return _drawn(*drawing.draw(project, "key_art", seed, instruction))
 
 
 @tool(structured=False, description=_EDIT.format("element") + _DRAW_NOTE)
@@ -235,9 +244,10 @@ def normalize(project: str, image_path: str) -> dict:
 # --- quality and status ------------------------------------------------------
 
 @tool()
-def check_quality(project: str, target: str, seed: int, scores: dict[str, dict]) -> dict:
-    """Deterministic quality gate. `scores` is {criterion: {"score": 0-100, "reason": "..."}} as produced
-    with dejadrew://guide/quality; a failed criterion may be sent alone. Returns accept, failed, the
+def check_quality(project: str, target: str, seed: int, scores: dict[str, quality.CriterionScore]) -> dict:
+    """Deterministic quality gate. `scores` is {criterion: {"reasoning", "deviations", "score"}}, written
+    in that order and scored with the rubric in dejadrew://guide/quality: the score must lie in the band
+    its deviations set. A failed criterion may be sent alone. Returns accept, failed, the
     attempts used and, once the limit is reached, stop with best_seed (highest geometric mean):
     draw best_seed again to restore it from the cache."""
     return quality.check(project, target, seed, scores)

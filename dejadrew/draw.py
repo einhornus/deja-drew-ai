@@ -28,7 +28,7 @@ def draw(project_path: str | Path, target: str, seed: int, instruction: str | No
     root = project.root(project_path)
     style = styles.load(root / "style")
     it = project.item(root, target)
-    if it.kind != "key_art" and (root / "key_art" / "prompt.md").is_file() and not (root / "key_art" / "image.png").is_file():
+    if it.kind == "scene" and (root / "key_art" / "prompt.md").is_file() and not (root / "key_art" / "image.png").is_file():
         raise ValueError("This project has key art that is not drawn yet. Run draw_key_art first.")
     req = request.build(root, style, it, instruction)
     kind = "edit" if instruction is not None else "draw"
@@ -39,7 +39,7 @@ def draw(project_path: str | Path, target: str, seed: int, instruction: str | No
         raw = result.pop("raw")
         png = save(raw, it.image, req.size, style, {"input_hash": req.input_hash, "seed": str(seed)})
         attempt = db.open_round(it.target) + 1
-    limit = style.element_attempts if it.kind in project.ELEMENT_TYPES else style.attempts
+    limit = style.attempt_limit(it.kind)
     result.update(
         target=it.target,
         path=str(it.image),
@@ -78,8 +78,7 @@ def _generate(db: Store, req: request.Request, seed: int, target: str, kind: str
     cost: float | None = 0.0
     if raw is None:
         try:
-            raw, cost = imagegen.generate(req.model, req.text, [p for _, p in req.images], req.aspect_ratio, seed,
-                                          req.quality)
+            raw, cost = imagegen.generate(req.model, req.parts, req.aspect_ratio, seed, req.quality)
         except imagegen.ImageGenError as exc:
             if not exc.blocked:
                 raise

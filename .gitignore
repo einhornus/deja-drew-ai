@@ -217,3 +217,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Generated test results (drawn or normalized images)
+tests/*/output/
+tests/test_drawing/runs/iter*/
