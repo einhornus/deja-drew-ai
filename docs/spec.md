@@ -244,11 +244,12 @@ it is attached, and the list of images without drawing, so the agent can check t
   * `images`: key → raw model bytes;
   * `draws`: target, seed, key, input hash, the content prompt (and edit instruction),
     time, cost, status (ok or blocked);
-  * `scores`: target, seed, scores, accepted;
-  * `spend`.
-* **Rollback** means drawing again with an earlier seed. The prompt and references are
-  unchanged, so the key is the same and the image comes back from the cache for free.
-  `get_history` lists the seeds that were drawn.
+  * `scores`: target, seed, scores, accepted.
+* **Rollback**: `restore_image` makes any earlier draw or edit `image.png` again from the
+  stored bytes, for free. `get_history` lists them with their `draw` numbers. When the
+  prompt has changed since, the restored image shows as stale until that prompt is set again.
+* A repeated call for the same key while the first is still running waits for it instead of
+  paying again.
 * The cache stores the raw image. The server then crops it to size, normalizes it (when
   `normalization.json` is enabled) and writes `image.png`. A PNG text chunk records the
   input hash, the seed and `normalized=1`, so an image is never normalized twice.
@@ -263,11 +264,19 @@ it is attached, and the list of images without drawing, so the agent can check t
 ## 6. MCP tools
 
 `project` is a path. Every `add_*` and `set_*` tool also updates an existing item. Unless
-stated otherwise, tools return `{"status": "ok", ...}`.
+stated otherwise, tools return `{"status": "ok", ...}`. `set_key_art`, `add_element` and
+`add_scene` also return `warnings` about the prompt, which never block. Every tool carries a
+title and hints: read-only, may replace files, or may cost money.
+
+**Guides**
+| Tool | Effect |
+|---|---|
+| `get_guide(name)` | Returns one guide (section 8). |
 
 **Style**
 | Tool | Effect |
 |---|---|
+| `list_styles()` | The ready-made styles, usable by name in `get_style` and `create_project`. |
 | `get_style(style_path)` | Returns the parsed, validated style. |
 | `create_style(path, prompt, width, height, model, quality, reference_image, normalization?, quality_rules?)` | Writes and validates a style folder. Missing normalization or quality settings get defaults. |
 | `measure(image_path)` | Returns normalization constants and a monochrome guess measured from an image (`normalize.measure`). |
@@ -287,7 +296,7 @@ stated otherwise, tools return `{"status": "ok", ...}`.
 **Drawing.** Each draw or edit normalizes its output automatically and returns:
 * the image, inline (MCP image content), so the agent can see it;
 * its path, the seed and the attempt number for this target;
-* the QC resource to apply, with the reference images to compare against.
+* the criteria to score, each with its threshold, what to judge and the files to compare against.
 
 | Tool | Effect |
 |---|---|
@@ -295,6 +304,7 @@ stated otherwise, tools return `{"status": "ok", ...}`.
 | `draw_element(project, name, seed)` | Draws the element's `image.png`, with type rules. |
 | `draw_scene(project, board, scene, seed)` | Draws the scene's `image.png`. |
 | `edit_key_art(project, instruction, seed)` / `edit_element(project, name, instruction, seed)` / `edit_scene(project, board, scene, instruction, seed)` | Image-to-image: the current `image.png` plus the fix instruction, with the same references. The agent decides between an edit and a redraw. |
+| `restore_image(project, target, draw)` | Brings an earlier draw or edit back as `image.png`, without a model call. |
 | `normalize(project, image_path)` | Normalizes an image the server did not draw (imported), using the project style. |
 
 Guard: when the project has `key_art/prompt.md` but no `key_art/image.png`, the scene
@@ -303,16 +313,16 @@ draw and edit tools refuse and tell the agent to run `draw_key_art` first.
 **Quality and status**
 | Tool | Effect |
 |---|---|
-| `check_quality(project, target, seed, scores)` | Deterministic gate. `scores` is `{criterion: {reasoning, deviations, score}}`, written in that order, as produced by the QC templates; the score must lie in the band its deviations set. Stores the scores and compares them with `quality.json`. Returns `accept`, the list of `failed` criteria, the attempts used, and `stop: true` with `best_seed` (the highest geometric mean) once the attempt limit is reached. |
+| `check_quality(project, target, seed, scores)` | Deterministic gate. `scores` is `{criterion: {reasoning, deviations, score}}`, written in that order, as produced by the QC templates; the score must lie in the band its deviations set. Stores the scores and compares them with `quality.json`. Returns `accept`, the list of `failed` criteria, the attempts used, what to try next, and `stop: true` with `best_draw` (the highest geometric mean) once the attempt limit is reached. |
 | `get_status(project)` | Every item with its state: `missing`, `stale` (its input hash changed, for example after its prompt, sketch, key art or an element image changed), `unscored`, `rejected`, `blocked` or `ok`. Also returns the project spend. |
-| `get_history(project, target)` | The seeds drawn for the target, each with its time, input hash, the prompt it was drawn from, scores, cost, and whether it was accepted. |
+| `get_history(project, target)` | The draws and edits of the target, each with its draw number, seed, time, input hash, the prompt it was drawn from, scores, cost, and whether it was accepted. |
 
 ## 7. Quality control flow
 
 For each image:
 
 1. Draw (or edit) with a seed. The tool returns the image.
-2. The agent scores the criteria that have a threshold, using the QC resource.
+2. The agent scores the criteria that have a threshold, using the `quality` guide.
    * **Scene** criteria:
      * `style`: against the key art, or `style/reference.png`;
      * `elements`: against the images of the elements in `elements.json`;
@@ -334,25 +344,25 @@ For each image:
    * If it returns `accept`, the image is done.
    * Otherwise, draw again with the next seed. The agent may also reword the prompt or
      switch to an edit.
-   * When it returns `stop`, draw `best_seed` again. That is a cache hit, which restores
-     the best image. This only works if the inputs are unchanged. If the agent reworded
-     the prompt between attempts, `check_quality` returns, with `best_seed`, the input
-     hash it was drawn with, and `get_history` shows which prompt that was. The agent
-     restores that prompt before drawing `best_seed` again.
+   * When it returns `stop`, call `restore_image` with `best_draw`, drawn or edited. If it
+     was drawn from another prompt, `check_quality` says so, and the agent also sets the
+     prompt `get_history` shows for it.
 4. Scenes use `scene_thresholds` and `scene_attempts`; elements and key art use
    `reference_thresholds` and `reference_attempts`.
 
-## 8. MCP resources and prompts
+## 8. Guides
 
-The resources are markdown files shipped in the package. Each tool's description names
-the resource it relies on.
+The guides are markdown files shipped in the package, read with `get_guide(name)` and also
+served as the resources `dejadrew://guide/<name>`. Each tool's description names the guide
+it relies on.
 
-* `dejadrew://guide/project`: the framework, the hierarchy, targets, the order of work
-  (style → elements → key art → scenes), status and rollback.
-* `dejadrew://guide/quality`: the QC templates, one per criterion. They also give the output shape expected by `check_quality`, the
+* `project`: read first. The framework, the key rules, targets, the order of work
+  (style → elements → key art → scenes) and the quality loop.
+* `reference`: folder layout, cache and rollback, status meanings, common tasks.
+* `quality`: the QC templates, one per criterion. They also give the output shape expected by `check_quality`, the
   rule "reason first, then score", the shared scale (score bands set by the deviations
   found) and a severity table per criterion.
-* `dejadrew://guide/style-creation`: how to build a style from one image or a few:
+* `style-creation`: how to build a style from one image or a few:
   * write a style paragraph that names no subject;
   * pick the model and size;
   * run `measure` for the normalization constants;
@@ -361,7 +371,7 @@ the resource it relies on.
 
   It warns against copying the style of living artists by name and against reusing
   copyrighted images as the reference without the right to use them.
-* `dejadrew://guide/prompting`: rules for element and scene prompts:
+* `prompting`: rules for element and scene prompts:
   * Element prompts describe the appearance: the big facts (colours, build, hair or coat,
     clothes). Backgrounds have no characters.
   * Scene prompts describe only the scene: who is there, what each one does, where, the

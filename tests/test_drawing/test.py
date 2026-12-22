@@ -33,13 +33,13 @@ REFERENCES_DIR = HERE / "references"
 OUTPUT_DIR = HERE / "output"
 SEEDS = (1, 2, 3)
 
-# Copied from styles/monochrome_sketch/model.json and size.json.
+# Copied from dejadrew/styles/monochrome_sketch/model.json and size.json.
 MODEL = "google/gemini-3-pro-image"
 QUALITY = None
 WIDTH, HEIGHT = 1280, 720
 ASPECT_RATIO = "16:9"
 
-# Copied from styles/monochrome_sketch/prompt.md.
+# Copied from dejadrew/styles/monochrome_sketch/prompt.md.
 STYLE_PROMPT = """\
 Art style: a delicate hand-drawn graphite pencil sketch in a traditional naturalist sketchbook style on a completely white background. Monochrome gray graphite only, no color. Pure white background, completely clean and empty, with no paper texture, no cast shadows on the paper, no vignette, and no border.
 

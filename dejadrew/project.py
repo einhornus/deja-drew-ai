@@ -68,7 +68,8 @@ def root(project: str | Path) -> Path:
     """The resolved project folder. Raises when it has no `style` folder."""
     path = Path(project).expanduser().resolve()
     if not (path / "style").is_dir():
-        raise FileNotFoundError(f"{path} is not a project (no style folder). Run create_project first.")
+        raise FileNotFoundError(f"{path} is not a project (no style folder). Pass the absolute path of a project, "
+                                "or run create_project first.")
     return path
 
 
@@ -146,11 +147,11 @@ def summary(project_root: Path) -> dict:
 # --- writers -----------------------------------------------------------------
 
 def create(path: str | Path, style_path: str | Path) -> Path:
-    """Create a project folder from a style folder (copied into `<path>/style`)."""
+    """Create a project folder from a style, a folder or a ready-made name (copied into `<path>/style`)."""
     project_root = Path(path).expanduser().resolve()
     if (project_root / "style").exists():
         raise ValueError(f"{project_root} already has a style folder")
-    source = styles.load(style_path)  # validate before copying
+    source = styles.load(styles.find(style_path))  # validate before copying
     project_root.mkdir(parents=True, exist_ok=True)
     styles.copy(source.path, project_root / "style")
     for name in ("elements", "boards", STATE_DIR):

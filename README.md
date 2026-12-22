@@ -14,21 +14,47 @@ It's BYOK: your OpenRouter key pays for the image model.
 
 ## Install
 
+### Claude Code
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches Python and the
+libraries by itself. Then, in a terminal:
+
+```bash
+claude plugin install dejadrew --marketplace einhornus/deja-drew-ai
+```
+
+or inside Claude Code:
+
+```
+/plugin install dejadrew --marketplace einhornus/deja-drew-ai
+```
+
+Start a new session and ask for what you want, for example "make a 6-scene storyboard of the story
+in story.md, in the monochrome_sketch style". The first start downloads about 130 MB. If the server
+does not come up, say so to Claude: the plugin tells it how to repair the setup, uv included.
+
+To draw, the plugin needs your OpenRouter key. The first draw without one prints the command that
+stores it; run that in your own terminal. You can also set it with
+`/plugin configure dejadrew@deja-drew-ai`. Do not paste the key into the chat.
+
+Update and remove (an update takes both commands):
+
+```bash
+claude plugin marketplace update deja-drew-ai
+claude plugin update dejadrew@deja-drew-ai
+
+claude plugin uninstall dejadrew@deja-drew-ai
+```
+
+### Any other MCP client
+
 Python 3.11+.
 
 ```bash
-pip install dejadrew                                          # from PyPI
-pip install git+https://github.com/einhornus/deja-drew-ai     # from GitHub
-pip install -e .                                              # from a checkout, editable
+pip install https://github.com/einhornus/deja-drew-ai/archive/refs/heads/main.zip    # or, from a checkout: pip install -e .
 ```
 
-Add it to Claude Code:
-
-```bash
-claude mcp add dejadrew -e OPENROUTER_API_KEY=sk-or-... -- python -m dejadrew serve
-```
-
-or to any MCP client's config:
+Then add the server to the client's config:
 
 ```json
 {
@@ -42,11 +68,22 @@ or to any MCP client's config:
 }
 ```
 
-If the environment has no `OPENROUTER_API_KEY`, the server reads the nearest `.env` at or
-above its working directory (see [`.env.example`](.env.example)).
+### The key
 
-Then ask the agent for what you want, for example "make a 6-scene storyboard of the story in
-story.md, in the style in styles/monochrome_sketch".
+Instead of putting the key in a config, you can store it once for every agent on the machine:
+
+```bash
+dejadrew key        # asks for the key without showing it, writes ~/.dejadrew/.env
+```
+
+The server looks in `OPENROUTER_API_KEY`, then in the nearest `.env` at or above its working
+directory (see [`.env.example`](.env.example)), then in `~/.dejadrew/.env`.
+
+### Privacy
+
+A draw sends its prompt and reference images to OpenRouter, under your key, and from there to the
+image model you chose. DejaDrew sends nothing else: projects, scores and the image cache stay on
+disk. Your agent looks at the images to score them, so its own provider sees them too.
 
 ## Concepts
 
@@ -60,7 +97,7 @@ story.md, in the style in styles/monochrome_sketch".
   * **boards** of **scenes**: a scene is one final image, with a prompt, the elements in it,
     an optional sketch and an optional size.
 * Every draw takes a seed. Results are cached in `<project>/.dejadrew/cache.sqlite` by the
-  exact request and seed, so drawing an earlier seed again is a free rollback.
+  exact request and seed, and `restore_image` brings any earlier draw or edit back for free.
 * `get_status` tells which images are missing, stale (their inputs changed), unscored,
   rejected or blocked, and what the project has cost.
 
@@ -77,35 +114,36 @@ my_project/
 
 ## Styles
 
-The repository ships with one ready-made style in [`styles/`](styles):
+The package comes with one ready-made style, in [`dejadrew/styles/`](dejadrew/styles):
 
 | Style | Look |
 |---|---|
-| [`monochrome_sketch`](styles/monochrome_sketch) | delicate graphite pencil sketch on white, naturalist sketchbook style, 1280x720, normalized |
+| [`monochrome_sketch`](dejadrew/styles/monochrome_sketch) | delicate graphite pencil sketch on white, naturalist sketchbook style, 1280x720, normalized |
 
-Pass its path to `create_project`, or have the agent build a new one
-(`dejadrew://guide/style-creation`).
+Pass its name to `create_project`, or have the agent build a new one (the `style-creation` guide).
 
 ## Tools
 
 | Group | Tools |
 |---|---|
-| Style | `get_style`, `create_style`, `measure`, `draw_style_sample` |
+| Guides | `get_guide` |
+| Style | `list_styles`, `get_style`, `create_style`, `measure`, `draw_style_sample` |
 | Project | `create_project`, `set_key_art`, `add_element`, `add_board`, `add_scene`, `set_sketch`, `preview_request` |
-| Drawing | `draw_key_art`, `draw_element`, `draw_scene`, `edit_key_art`, `edit_element`, `edit_scene`, `normalize` |
+| Drawing | `draw_key_art`, `draw_element`, `draw_scene`, `edit_key_art`, `edit_element`, `edit_scene`, `restore_image`, `normalize` |
 | Quality | `check_quality`, `get_status`, `get_history` |
 
 ## Agent guides
 
-The full guides are MCP resources that the agent reads. Their source is in
-[`dejadrew/rules/`](dejadrew/rules).
+The agent reads the full guides with the `get_guide` tool. Clients that support MCP resources can
+also open them as `dejadrew://guide/<name>`. Their source is in [`dejadrew/rules/`](dejadrew/rules).
 
-| Resource | Content |
+| Guide | Content |
 |---|---|
-| `dejadrew://guide/project` | the framework, hierarchy, order of work, quality loop, status, rollback |
-| `dejadrew://guide/prompting` | rules for element, scene and key-art prompts; boards; refusals |
-| `dejadrew://guide/quality` | QC templates for the style, elements, technical and scene criteria |
-| `dejadrew://guide/style-creation` | how to build a style from one image or a few |
+| `project` | how a project works, key rules, order of work, quality loop |
+| `prompting` | rules for element, scene and key-art prompts; boards; refusals |
+| `quality` | QC templates for the style, elements, technical and scene criteria |
+| `style-creation` | how to build a style from one image or a few |
+| `reference` | folder layout, cache and rollback, status meanings, common tasks |
 
 ## CLI
 
@@ -113,6 +151,7 @@ The full guides are MCP resources that the agent reads. Their source is in
 python -m dejadrew serve                 # the MCP server, on stdio
 python -m dejadrew measure ref.png       # normalization constants for a style
 python -m dejadrew status my_project     # item states and spend
+python -m dejadrew key                   # store the OpenRouter key
 ```
 
 The `dejadrew` command does the same as `python -m dejadrew`.
@@ -121,11 +160,19 @@ The `dejadrew` command does the same as `python -m dejadrew`.
 
 ```
 dejadrew/            the package (see docs/architecture.md for each module)
-  rules/             agent guides, served as dejadrew://guide/<name>
+  rules/             agent guides, served by get_guide
+  styles/            ready-made styles, usable by name
 docs/
   architecture.md    how the server works inside
   spec.md            the design spec: abstractions, formats, tools, QC flow
-styles/              ready-made styles to start a project from
+tests/
+  test_offline/      checks everything but the image call; free
+  test_rules/        runs Claude Code to see whether it follows the guides; uses Claude usage
+  test_drawing/      draws one scene with the image model to compare request wordings; costs credit
+  test_normalization/  normalizes sample drawings into a before/after sheet; free
+.claude-plugin/      the Claude Code plugin and the marketplace that lists it
+skills/dejadrew/     the plugin's skill, generated from dejadrew/rules/project.md
+scripts/plugin.py    generates the skill, checks versions and uv.lock
 build.ps1            build and publish the package
 ```
 
@@ -138,7 +185,18 @@ python -m venv .venv
 .\build.ps1 -Publish -Test     # upload to TestPyPI; without -Test, to PyPI
 ```
 
-Bump `__version__` in `dejadrew/__init__.py` before each release. Read
+```powershell
+.venv\Scripts\python tests\test_offline\test.py    # run after every change
+```
+
+For a release, change the version in both `dejadrew/__init__.py` and `.claude-plugin/plugin.json`
+(plugin users get an update only when it changes), run `uv lock` after a dependency change, then:
+
+```powershell
+.venv\Scripts\python scripts\plugin.py build
+.venv\Scripts\python scripts\plugin.py check
+```
+ Read
 [docs/architecture.md](docs/architecture.md) before changing the code.
 
 ## License

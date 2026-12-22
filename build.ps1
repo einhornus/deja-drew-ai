@@ -21,6 +21,9 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 Remove-Item -Recurse -Force dist, build, dejadrew.egg-info -ErrorAction SilentlyContinue
 
+& $python scripts/plugin.py check
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
 & $python -m build
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

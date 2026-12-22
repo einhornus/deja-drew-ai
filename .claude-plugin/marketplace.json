@@ -1,0 +1,15 @@
+{
+  "name": "deja-drew-ai",
+  "description": "DejaDrew: consistent image assets in one style",
+  "owner": {
+    "name": "einhornus",
+    "url": "https://github.com/einhornus"
+  },
+  "plugins": [
+    {
+      "name": "dejadrew",
+      "source": "./",
+      "description": "Draw storyboards, character sheets, key art, backgrounds and sprites that all share one style. Bring your own OpenRouter key."
+    }
+  ]
+}

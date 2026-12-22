@@ -17,6 +17,9 @@ my_style/
 `create_style` writes it all and validates it. Edit the JSON files by hand afterwards if
 needed; `get_style` checks them.
 
+`list_styles` shows the ready-made styles. `create_project` takes one by name, so check
+there first.
+
 ## Steps
 
 1. **Gather one image or a few** that show the style (your own files, or images found

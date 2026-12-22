@@ -1,0 +1,31 @@
+{
+  "name": "dejadrew",
+  "version": "0.3.0",
+  "description": "Draw storyboards, character sheets, key art, backgrounds and sprites that all share one style. Bring your own OpenRouter key.",
+  "author": {
+    "name": "einhornus",
+    "url": "https://github.com/einhornus"
+  },
+  "homepage": "https://github.com/einhornus/deja-drew-ai",
+  "repository": "https://github.com/einhornus/deja-drew-ai",
+  "license": "MIT",
+  "keywords": ["image generation", "storyboard", "character sheet", "sprites", "consistent characters", "openrouter"],
+  "userConfig": {
+    "openrouter_api_key": {
+      "type": "string",
+      "title": "OpenRouter API key",
+      "description": "Pays for the images. Leave it empty to use the key stored with `dejadrew key`, or a project's .env file.",
+      "sensitive": true,
+      "required": false
+    }
+  },
+  "mcpServers": {
+    "dejadrew": {
+      "command": "uv",
+      "args": ["run", "--project", "${CLAUDE_PLUGIN_ROOT}", "--frozen", "--no-dev", "dejadrew", "serve"],
+      "env": {
+        "OPENROUTER_API_KEY": "${user_config.openrouter_api_key}"
+      }
+    }
+  }
+}

@@ -37,7 +37,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageOps
 from scipy.interpolate import PchipInterpolator
 from skimage.morphology import skeletonize
 
@@ -116,7 +116,7 @@ def _luma(rgb: np.ndarray) -> np.ndarray:
     return (rgb @ _LUMA).astype(np.float32)
 
 
-def estimate_background(g: np.ndarray, patch_frac: float = 0.04) -> tuple[float, float]:
+def estimate_background(g: np.ndarray, patch_frac: float = 0.04) -> float:
     """Paper value from the corners. One corner that contains drawing is dropped."""
     height, width = g.shape
     patch = max(4, int(min(height, width) * patch_frac))
@@ -133,97 +133,34 @@ def estimate_background(g: np.ndarray, patch_frac: float = 0.04) -> tuple[float,
         dtype=np.float64,
     )
     cleanest = np.argsort(spreads)[:3]
-    return float(np.median(medians[cleanest])), float(spreads[cleanest].mean())
+    return float(np.median(medians[cleanest]))
 
 
-def _resize_float(img: np.ndarray, size: tuple[int, int], resample: int) -> np.ndarray:
-    """`size` is (width, height)."""
-    unit = np.clip(img * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    out = Image.fromarray(unit, mode="L").resize(size, resample)
-    return np.asarray(out, dtype=np.float32) / np.float32(255.0)
-
-
-def flatten_paper(g: np.ndarray, bg: float, max_dev: float = 0.08) -> np.ndarray:
-    """Uneven paper (a scan, a vignette), clamped so a dark field stays ink."""
-    height, width = g.shape
-    scale = 512.0 / max(height, width)
-    small_w = max(1, int(round(width * scale)))
-    small_h = max(1, int(round(height * scale)))
-    small = _resize_float(g, (small_w, small_h), Image.Resampling.BOX)
-    kernel = min(31, small_w | 1, small_h | 1)
-    if kernel >= 3:
-        closed = Image.fromarray(np.clip(small * 255.0 + 0.5, 0, 255).astype(np.uint8), mode="L")
-        closed = closed.filter(ImageFilter.MaxFilter(kernel))
-        closed = closed.filter(ImageFilter.MinFilter(kernel))
-        small = np.asarray(closed, dtype=np.float32) / np.float32(255.0)
-    sigma = 15.0
-    radius = int(3.0 * sigma + 0.5)
-    offsets = np.arange(-radius, radius + 1, dtype=np.float64)
-    blur = np.exp(-0.5 * (offsets / sigma) ** 2)
-    blur /= blur.sum()
-    padded = np.pad(small.astype(np.float64), ((0, 0), (radius, radius)), mode="reflect")
-    horizontal = sum(padded[:, i : i + small_w] * coeff for i, coeff in enumerate(blur))
-    padded = np.pad(horizontal, ((radius, radius), (0, 0)), mode="reflect")
-    paper = sum(padded[i : i + small_h] * coeff for i, coeff in enumerate(blur))
-    paper = np.clip(paper, bg - max_dev, bg + max_dev)
-    return _resize_float(paper.astype(np.float32), (width, height), Image.Resampling.BILINEAR)
-
-
-def normalize_background(
-    g: np.ndarray,
-    style: DrawingStyle,
-    allow_invert: bool = True,
-    flatten: bool = False,
-) -> tuple[np.ndarray, dict]:
-    """Make the paper `style.bg`. Black stays black."""
-    bg, noise = estimate_background(g)
-    inverted = False
-    if allow_invert and bg < 0.5:
+def normalize_background(g: np.ndarray, style: DrawingStyle) -> np.ndarray:
+    """Make the paper `style.bg`, inverting a drawing on dark paper. Black stays black."""
+    bg = estimate_background(g)
+    if bg < 0.5:
         g = 1.0 - g
         bg = 1.0 - bg
-        inverted = True
-    paper = flatten_paper(g, bg) if flatten else bg
-    out = np.clip(g / np.maximum(paper, 1e-3) * style.bg, 0.0, 1.0).astype(np.float32)
-    return out, {
-        "detected_bg": round(float(bg), 4),
-        "corner_noise": round(float(noise), 4),
-        "inverted": inverted,
-    }
+    return np.clip(g / np.maximum(bg, 1e-3) * style.bg, 0.0, 1.0).astype(np.float32)
 
 
-def normalize_background_color(
-    rgb: np.ndarray,
-    style: DrawingStyle,
-    flatten: bool = False,
-) -> tuple[np.ndarray | None, dict]:
+def normalize_background_color(rgb: np.ndarray, style: DrawingStyle) -> np.ndarray | None:
     """White-balance the paper to `style.bg`. None when the paper is dark.
 
     Tinted corners get one gain for all channels, so a coloured scene that
     reaches the corners keeps its hue.
     """
-    corners = [estimate_background(rgb[..., c]) for c in range(3)]
-    bgs = np.array([bg for bg, _ in corners], dtype=np.float64)
-    noise = float(np.mean([n for _, n in corners]))
+    bgs = np.array([estimate_background(rgb[..., c]) for c in range(3)], dtype=np.float64)
     luma_bg = float(bgs @ _LUMA)
-    tinted = float(bgs.max() - bgs.min()) > _MAX_PAPER_TINT
-    report = {
-        "detected_bg": [round(float(b), 4) for b in bgs],
-        "corner_noise": round(noise, 4),
-        "inverted": False,
-        "paper_tinted": tinted,
-    }
     if luma_bg < 0.5:
-        return None, report
-    if tinted:
-        shared = flatten_paper(_luma(rgb), luma_bg) if flatten else luma_bg
-        papers = [shared] * 3
-    else:
-        papers = [flatten_paper(rgb[..., c], float(bgs[c])) if flatten else float(bgs[c])
-                  for c in range(3)]
+        return None
+    tinted = float(bgs.max() - bgs.min()) > _MAX_PAPER_TINT
+    papers = [luma_bg] * 3 if tinted else [float(bg) for bg in bgs]
     out = np.stack(
         [rgb[..., c] / np.maximum(papers[c], 1e-3) * style.bg for c in range(3)], axis=-1
     )
-    return np.clip(out, 0.0, 1.0).astype(np.float32), report
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
 
 
 def _strictly_increasing(values: np.ndarray, eps: float = 1e-4) -> np.ndarray:
@@ -335,18 +272,17 @@ def line_stats(line: np.ndarray, style: DrawingStyle, scale: float) -> LineStats
     return LineStats(width, core_q, coverage)
 
 
-def wash_stats(wash: np.ndarray, style: DrawingStyle, scale: float):
-    """Wash darkness quantiles (or None) and the share of the picture the wash covers."""
+def wash_quantiles(wash: np.ndarray, style: DrawingStyle, scale: float) -> np.ndarray | None:
+    """Wash darkness at style.wash_quantiles, or None when there is too little wash."""
     mask = wash > style.wash_threshold
-    coverage = float(mask.mean())
     if not mask.any():
-        return None, coverage
+        return None
     tile = max(8, int(round(style.tile * scale)))
     ids = _tile_ids(wash.shape, tile)[mask]
     weights = _tile_weights(ids, max(16, tile * tile // 20))
     if weights.sum() < 3:
-        return None, coverage
-    return _wquantile(wash[mask], weights, style.wash_quantiles), coverage
+        return None
+    return _wquantile(wash[mask], weights, style.wash_quantiles)
 
 
 # --- Adjustments ------------------------------------------------------------
@@ -412,40 +348,28 @@ def recolor(
     return np.clip(style.bg - tint * dark_after[..., None], 0.0, 1.0).astype(np.float32)
 
 
-def apply_array(
-    img: np.ndarray,
-    style: DrawingStyle,
-    *,
-    monochrome: bool = True,
-    allow_invert: bool = True,
-    flatten: bool = False,
-) -> tuple[np.ndarray, dict]:
+def apply_array(img: np.ndarray, style: DrawingStyle, *, monochrome: bool = True) -> np.ndarray:
     """Restyle a (h, w) gray image, or with `monochrome=False` a (h, w, 3) RGB one."""
     if monochrome:
         if img.ndim == 3:
             img = _luma(img)
-        g, report = normalize_background(img, style, allow_invert, flatten)
-        dark, more = _restyle(g, style)
-        report.update(more)
-        return np.clip(snap_to_white(style.bg - dark, style), 0.0, 1.0).astype(np.float32), report
+        dark = _restyle(normalize_background(img, style), style)
+        return np.clip(snap_to_white(style.bg - dark, style), 0.0, 1.0).astype(np.float32)
 
     if img.ndim == 2:
         img = np.repeat(img[..., None], 3, axis=-1)
-    rgb, report = normalize_background_color(img, style, flatten)
-    if rgb is None:
-        report["skipped"] = "dark paper"
-        return img.astype(np.float32), report
+    rgb = normalize_background_color(img, style)
+    if rgb is None:  # dark paper
+        return img.astype(np.float32)
     g = _luma(rgb)
-    dark, more = _restyle(g, style)
-    report.update(more)
+    dark = _restyle(g, style)
     scale = g.shape[1] / style.ref_width
     out = recolor(rgb, np.clip(style.bg - g, 0.0, 1.0), dark, style, scale)
-    return np.clip(snap_to_white(out, style), 0.0, 1.0).astype(np.float32), report
+    return np.clip(snap_to_white(out, style), 0.0, 1.0).astype(np.float32)
 
 
-def _restyle(g: np.ndarray, style: DrawingStyle) -> tuple[np.ndarray, dict]:
+def _restyle(g: np.ndarray, style: DrawingStyle) -> np.ndarray:
     """Restyled darkness of a gray image whose paper is already `style.bg`."""
-    report: dict = {}
     scale = g.shape[1] / style.ref_width
     wash, line = split_layers(g, style, scale)
 
@@ -465,22 +389,13 @@ def _restyle(g: np.ndarray, style: DrawingStyle) -> tuple[np.ndarray, dict]:
         grid, lut = _monotone_lut(after.core_q, style.line_values,
                                   style.line_strength, style.slope_limits)
         line = np.interp(line, grid, lut).astype(np.float32)
-        report.update(
-            src_stroke_width=round(src_w, 3),
-            goal_stroke_width=round(goal, 3),
-            src_line_core=[round(float(q), 3) for q in stats.core_q],
-        )
-    else:
-        report["src_stroke_width"] = None
 
-    wq, wash_cov = wash_stats(wash, style, scale)
-    report["wash_coverage"] = round(wash_cov, 4)
-    report["src_wash"] = None if wq is None else [round(float(q), 3) for q in wq]
+    wq = wash_quantiles(wash, style, scale)
     if wq is not None:
         grid, lut = _monotone_lut(wq, style.wash_values, style.wash_strength, style.slope_limits)
         wash = np.interp(wash, grid, lut).astype(np.float32)
 
-    return np.clip(wash + line, 0.0, style.bg).astype(np.float32), report
+    return np.clip(wash + line, 0.0, style.bg).astype(np.float32)
 
 
 # --- Style measurement ------------------------------------------------------
@@ -491,13 +406,13 @@ def measure(path: Path, base: DrawingStyle | None = None) -> DrawingStyle:
     gray = _load(path)
     if gray is None:
         raise OSError(f"Could not read {path}")
-    gray, _ = normalize_background(gray, base)
+    gray = normalize_background(gray, base)
     scale = gray.shape[1] / base.ref_width
     wash, line = split_layers(gray, base, scale)
     stats = line_stats(line, base, scale)
     if stats is None:
         raise ValueError(f"{path.name} has too few strokes to measure a style")
-    wq, _ = wash_stats(wash, base, scale)
+    wq = wash_quantiles(wash, base, scale)
     return replace(
         base,
         stroke_width=round(stats.width_px / scale, 3),
@@ -531,7 +446,7 @@ def average(styles: Sequence[DrawingStyle]) -> DrawingStyle:
 def apply_image(img: Image.Image, style: DrawingStyle, *, monochrome: bool) -> Image.Image:
     """Restyle a PIL image and return the result as RGB."""
     rgb = np.asarray(img.convert("RGB")).astype(np.float32) / np.float32(255.0)
-    out, _ = apply_array(_luma(rgb) if monochrome else rgb, style, monochrome=monochrome)
+    out = apply_array(_luma(rgb) if monochrome else rgb, style, monochrome=monochrome)
     unit = (np.clip(out, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
     return Image.fromarray(unit).convert("RGB")
 

@@ -3,14 +3,15 @@
     images  cache key -> raw model bytes
     draws   one row per draw or edit call, ok or blocked, with its cost
             (0 for a cache hit, null when OpenRouter did not report it)
-    scores  the scores the agent gave one drawn image, and whether it passed
-    spend   a view: draws and cost per target
+    scores  the scores the agent gave one drawn image (`draw` is its row in draws), and whether it passed
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -25,11 +26,28 @@ CREATE TABLE IF NOT EXISTS draws (
     cached INTEGER, status TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS scores (
     id INTEGER PRIMARY KEY, target TEXT, seed INTEGER, input_hash TEXT,
-    scores TEXT, accepted INTEGER, time REAL);
-CREATE VIEW IF NOT EXISTS spend AS
-    SELECT target, COUNT(*) AS draws, SUM(cached = 0) AS billed, SUM(cost) AS cost
-    FROM draws GROUP BY target;
+    scores TEXT, accepted INTEGER, time REAL, draw INTEGER);
 """
+
+
+if os.name == "nt":
+    import msvcrt
+
+    def _try_lock(file) -> None:
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+
+    def _unlock(file) -> None:
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(file) -> None:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(file) -> None:
+        fcntl.flock(file, fcntl.LOCK_UN)
 
 
 def geometric_mean(scores: dict) -> float:
@@ -49,6 +67,10 @@ class Store:
         self.db = sqlite3.connect(folder / "cache.sqlite")
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
+        self.folder = folder
+        if "draw" not in {r["name"] for r in self.db.execute("PRAGMA table_info(scores)")}:
+            with contextlib.suppress(sqlite3.OperationalError):  # another process added it just now
+                self.db.execute("ALTER TABLE scores ADD COLUMN draw INTEGER")
 
     def __enter__(self) -> Store:
         return self
@@ -57,6 +79,27 @@ class Store:
         if exc[0] is None:
             self.db.commit()
         self.db.close()
+
+    @contextlib.contextmanager
+    def drawing(self, key: str):
+        """Hold the draw of `key`: a second call for the same image waits here, in any process.
+
+        The operating system drops the lock when its process ends, so a crash never leaves
+        one behind. Keys share 256 lock files; a clash only makes one draw wait for another.
+        """
+        folder = self.folder / "locks"
+        folder.mkdir(exist_ok=True)
+        with open(folder / key[:2], "a+b") as file:
+            while True:
+                try:
+                    _try_lock(file)
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            try:
+                yield
+            finally:
+                _unlock(file)
 
     # images
     def image(self, key: str) -> bytes | None:
@@ -70,26 +113,33 @@ class Store:
         self.db.commit()
 
     # draws
-    def log_draw(self, target, kind, seed, key, input_hash, prompt, instruction, cost, cached, status, message=None):
-        """Append one row to `draws`."""
-        self.db.execute(
+    def log_draw(self, target, kind, seed, key, input_hash, prompt, instruction, cost, cached, status,
+                 message=None) -> int:
+        """Append one row to `draws` and return its id."""
+        cursor = self.db.execute(
             "INSERT INTO draws (target, kind, seed, key, input_hash, prompt, instruction, time, cost, cached,"
             " status, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (target, kind, seed, key, input_hash, prompt, instruction, time.time(), cost, int(cached), status, message),
         )
         self.db.commit()
+        return cursor.lastrowid
 
     def last_draw(self, target: str) -> sqlite3.Row | None:
         """The latest draw of `target`, whatever its status."""
         return self.db.execute("SELECT * FROM draws WHERE target = ? ORDER BY id DESC LIMIT 1", (target,)).fetchone()
 
-    def drawn_hash(self, target: str, seed: int) -> str | None:
-        """Input hash of the latest successful draw or edit of `target` at `seed`."""
-        row = self.db.execute(
-            "SELECT input_hash FROM draws WHERE target = ? AND seed = ? AND status = 'ok' ORDER BY id DESC LIMIT 1",
-            (target, seed),
+    def drawn(self, target: str, seed: int, input_hash: str | None = None) -> sqlite3.Row | None:
+        """The latest successful draw or edit of `target` at `seed` (from `input_hash`, when given)."""
+        return self.db.execute(
+            "SELECT * FROM draws WHERE target = ? AND seed = ? AND input_hash = COALESCE(?, input_hash)"
+            " AND status = 'ok' ORDER BY id DESC LIMIT 1",
+            (target, seed, input_hash),
         ).fetchone()
-        return row["input_hash"] if row else None
+
+    def draw(self, target: str, draw_id: int) -> sqlite3.Row | None:
+        """One successful draw of `target`, by its id."""
+        return self.db.execute(
+            "SELECT * FROM draws WHERE target = ? AND id = ? AND status = 'ok'", (target, draw_id)).fetchone()
 
     def draws(self, target: str) -> list[sqlite3.Row]:
         """Every draw of `target`, oldest first."""
@@ -98,22 +148,23 @@ class Store:
     def spend(self) -> dict:
         """Total cost and draw counts of the whole store."""
         row = self.db.execute(
-            "SELECT COALESCE(SUM(draws), 0) AS draws, COALESCE(SUM(billed), 0) AS billed,"
-            " COALESCE(SUM(cost), 0) AS cost FROM spend"
+            "SELECT COUNT(*) AS draws, COALESCE(SUM(cached = 0), 0) AS billed,"
+            " COALESCE(SUM(cost), 0) AS cost FROM draws"
         ).fetchone()
         unknown = self.db.execute("SELECT COUNT(*) FROM draws WHERE cached = 0 AND cost IS NULL").fetchone()[0]
         return {"cost": round(row["cost"], 6), "draws": row["draws"], "billed_draws": row["billed"],
                 "billed_without_cost": unknown}
 
     # scores
-    def put_scores(self, target: str, seed: int, input_hash: str, scores: dict, accepted: bool) -> None:
+    def put_scores(self, target: str, seed: int, input_hash: str, scores: dict, accepted: bool,
+                   draw: int) -> None:
         """Record the scores of one drawn image, replacing earlier scores of the same image."""
         self.db.execute(
             "DELETE FROM scores WHERE target = ? AND seed = ? AND input_hash = ?", (target, seed, input_hash)
         )
         self.db.execute(
-            "INSERT INTO scores (target, seed, input_hash, scores, accepted, time) VALUES (?, ?, ?, ?, ?, ?)",
-            (target, seed, input_hash, json.dumps(scores), int(accepted), time.time()),
+            "INSERT INTO scores (target, seed, input_hash, scores, accepted, time, draw) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (target, seed, input_hash, json.dumps(scores), int(accepted), time.time(), draw),
         )
         self.db.commit()
 

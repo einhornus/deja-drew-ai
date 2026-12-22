@@ -8,7 +8,7 @@ do, see the [spec](spec.md); for using it, see the [README](../README.md). For w
 
 | Who | Does |
 |---|---|
-| **Agent** (Claude Code or another MCP client) | Writes and edits every prompt. Decides what to draw and when. Looks at each image, scores it with the templates in `dejadrew://guide/quality`, and chooses between a redraw, an edit and a rollback. |
+| **Agent** (Claude Code or another MCP client) | Writes and edits every prompt. Decides what to draw and when. Looks at each image, scores it with the templates in the `quality` guide, and chooses between a redraw, an edit and a rollback. |
 | **Server** (this package) | Keeps the project files. Builds each image request deterministically. Makes the image call through OpenRouter, the only AI call it makes. Normalizes and caches images. Applies the quality gate. Tracks status, history and spend. |
 
 The server keeps no session state: every tool takes a path (a project or a style) and
@@ -20,9 +20,11 @@ reads what it needs from disk and from that folder's sqlite database.
 dejadrew/
   __init__.py     __version__
   __main__.py     python -m dejadrew  ->  cli.main
-  cli.py          serve | measure <image>... | status <project>
+  cli.py          serve | measure <image>... | status <project> | key
   server.py       MCP tools and resources (the public surface)
-  config.py       OpenRouter key, app name/URL, package paths
+  config.py       OpenRouter key lookup and storage, app name/URL, package paths
+  guides.py       reads rules/*.md; the "Judge only" paragraph of each criterion
+  prompts.py      warnings about a prompt just written
   style.py        style folder: parse, validate, write, copy
   project.py      project folder: items, targets, size cascade, writers, PNG tags
   request.py      deterministic request assembly and hashing
@@ -31,14 +33,16 @@ dejadrew/
   normalize.py    stroke/tone normalization and transparency (pure image maths)
   store.py        sqlite: image cache, draw log, scores, spend
   quality.py      QC criteria, the quality gate, status, history
-  rules/*.md      agent guides, served as dejadrew://guide/<name>
+  rules/*.md      agent guides, served by get_guide and as dejadrew://guide/<name>
+  styles/<name>/  ready-made styles, usable by name
 ```
 
 Dependencies only go downwards in this list:
 
 ```
 server, cli
-  -> draw, quality
+  -> prompts -> project, style
+  -> draw, quality -> guides -> config
        -> request -> project -> style -> normalize, imagegen (is_openai)
        -> store
        -> imagegen -> config
@@ -98,9 +102,8 @@ for samples):
 | Table | Content |
 |---|---|
 | `images` | cache key -> raw model bytes (before crop and normalization) |
-| `draws` | one row per draw/edit call: target, kind (`draw`, `edit`, `sample`), seed, cache key, input hash, prompt, instruction, time, cost, cached, status (`ok`/`blocked`), message |
+| `draws` | one row per draw, edit or restore call: target, kind (`draw`, `edit`, `sample`, `restore`), seed, cache key, input hash, prompt, instruction, time, cost, cached, status (`ok`/`blocked`), message |
 | `scores` | the agent's scores of one image (target, seed, input hash), and whether they passed |
-| `spend` | view: draws, billed draws and cost per target |
 
 Cost is `0` for a cache hit and `null` when OpenRouter did not report it.
 
@@ -113,18 +116,24 @@ tool:
 2. For a scene, refuse if the project has `key_art/prompt.md` but no `key_art/image.png`.
    Elements and the key art are never refused: they do not use the key art.
 3. Build the request (`request.build`, below).
-4. Look the cache key up in `images`. On a miss, call `imagegen.generate` and store the
-   raw bytes. Log the draw either way.
+4. Look the cache key up in `images`. On a miss, take the lock of that key
+   (`Store.drawing`), look again, then call `imagegen.generate` and store the raw bytes. A
+   client that gave up on a slow draw can repeat the call: it waits for the first one and
+   takes its image, in the same or another process. The operating system drops the lock
+   when its process ends. The same edit asked for twice in a row is one edit
+   (`_repeated_edit`). Log the draw either way.
 5. If the model refused (`ImageGenError.blocked`), log a `blocked` draw and return
    `{"status": "blocked", ...}`. Other image errors propagate and become tool errors.
 6. Crop to the exact size (`ImageOps.fit`), normalize if `normalization.json` is enabled,
    make the background transparent if `transparent` is set, tag and write `image.png`
    (atomic replace).
-7. Return the result (cost, cached, path, seed, attempt number and limit, and the QC
-   criteria to score) and the PNG bytes, which the tool returns inline.
+7. Return the result (draw number, cost, cached, path, seed, attempt number and limit, and
+   from `quality.brief` the criteria to score, each with what to judge) and the PNG bytes, which the tool returns inline.
 
 `image.png` is always the latest draw or edit of its target. Older versions live in the
-cache and come back by drawing their seed again.
+cache. `draw.restore` (the `restore_image` tool) writes one back from its row in `draws`,
+without a model call. Drawing the seed again would not do for an edit: its request holds
+the image it edited.
 
 ## Request assembly (`request.py`)
 
@@ -193,8 +202,9 @@ The image comes from `message.images[0]`.
 those codes, and for a response with no image. Rewording the prompt may help in those
 cases. Auth, credit, rate-limit and server errors are not blocked.
 
-The key comes from `OPENROUTER_API_KEY`, or else from the nearest `.env` at or above the
-working directory (`config.api_key`).
+The key comes from `OPENROUTER_API_KEY`, else the nearest `.env` at or above the working
+directory, else `~/.dejadrew/.env`, which `dejadrew key` writes (`config.api_key`). An empty
+value, or a `${...}` a client left unfilled, counts as missing.
 
 ## Normalization (`normalize.py`)
 
@@ -210,6 +220,31 @@ module docstring explains the algorithm. Entry points:
 
 The `normalize` tool runs the same post-processing on an imported image. The
 `normalized=1` tag keeps an image from being normalized twice.
+
+## Guides and prompt warnings (`guides.py`, `prompts.py`)
+
+`rules/*.md` is the only place the drawing rules are written. The agent gets them with
+`get_guide`, because not every client lets the model open resources; `dejadrew://guide/<name>`
+serves the same text. `project` is the core, read first; `prompting` and `quality` are read
+before the first prompt and the first score. Results repeat what matters at that moment:
+`quality.brief` takes each criterion's "Judge only" paragraph from the guide, so keep one in
+every criterion's section.
+
+`set_key_art`, `add_element` and `add_scene` return `warnings` from `prompts.warnings`. They
+are guesses made from words, so they never block.
+
+## Claude Code plugin
+
+The repository root is the plugin, so the server code is inside it and both always have the same
+version. `.claude-plugin/plugin.json` starts the server with `uv run --project
+${CLAUDE_PLUGIN_ROOT} --frozen`: uv builds a `.venv` inside the installed copy from `uv.lock`, and
+the working directory stays the user's. `.claude-plugin/marketplace.json` lists the plugin, so
+the GitHub repository can be installed from directly.
+
+`skills/dejadrew/SKILL.md` holds the `project` guide, so the core rules need no call.
+`scripts/plugin.py` generates it and adds the setup help. Its description also mentions a server
+that failed to connect: without that, Claude does not open the skill when uv is missing and
+never sees how to repair it.
 
 ## Quality gate (`quality.py`)
 
@@ -240,8 +275,9 @@ criterion with a `null` threshold is skipped:
   round;
 * when a round reaches `scene_attempts` (or `reference_attempts` for elements and key
   art; `Style.attempt_limit(kind)`) without an accept,
-  returns `stop` and `best_seed`, the attempt with the highest geometric mean. The agent
-  draws that seed again, which is a free cache hit if the inputs are unchanged.
+  returns `stop` and `best_draw`, the attempt with the highest geometric mean. The agent
+  passes it to `restore_image`;
+* otherwise, when not accepted, returns in `next` whether to redraw or edit.
 
 ## Status (`quality.status`)
 
@@ -275,6 +311,10 @@ moderation refusal is not an error: it is a normal result with `status: blocked`
 * Text in `request.py` is part of every hash (see above).
 * The style and project formats are validated strictly. If you add a key, teach
   `style.load` and `style.write` and update `rules/style-creation.md`.
-* There is no test suite. Everything except the image call runs offline: check request
+* Run `tests/test_offline/test.py` after every change. It also fails when the request text
+  changed. After changing the guides or tool descriptions, compare `tests/test_rules` before
+  and after: it runs Claude Code and measures which guides it reads, the faults in its
+  prompts and its verdicts on images with planted flaws.
+* Everything except the image call runs offline: check request
   assembly with `preview_request`, and drawing by putting bytes in the `images` table
   under the expected cache key.

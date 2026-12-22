@@ -110,7 +110,8 @@ def generate(
     """
     key = config.api_key()
     if not key:
-        raise ImageGenError("No OpenRouter key. Set OPENROUTER_API_KEY in the MCP server config.")
+        raise ImageGenError(f"No OpenRouter key. Ask the user to run this in their own terminal, then draw again: "
+                            f"{config.key_command()} (it asks for the key and stores it). Do not ask for the key in the chat.")
     content = message_content(parts)
     body: dict = {
         "model": model,

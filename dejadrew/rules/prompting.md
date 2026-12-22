@@ -62,7 +62,7 @@ its look from it, so it must hold the elements that matter.
   clear setting with one action, each large enough to read: two to four is usually right.
 * Show each character whole or nearly whole and clearly seen, face visible, not cut by
   the frame or hidden behind another; the scenes will copy how they look here.
-* Write it like a scene prompt (below): name the elements exactly as their reference titles do,
+* Write it like a scene prompt (above): name the elements exactly as their reference titles do,
   list exactly the visible ones in `elements`, and do not describe how they look: their
   images are attached.
 * Draw it after its elements are accepted.

@@ -5,16 +5,43 @@ backgrounds, posters, sprites). Every image of a project shares the same charact
 backgrounds and is drawn in the same style.
 
 You (the agent) write and edit every prompt, decide what to draw and when, look at each
-image, score it with `dejadrew://guide/quality`, and choose between a redraw, an edit
+image, score it with the `quality` guide, and choose between a redraw, an edit
 and a rollback. The server keeps the files, builds each image request the same way every
 time, calls the image model, normalizes, caches, applies the quality gate, and tracks
 status, history and spend. It makes no other AI call.
+
+Read this guide first. The others are for one step each: call `get_guide` with the name.
+
+| Guide | Read it |
+|---|---|
+| `prompting` | before you write the first prompt |
+| `quality` | before you score the first image |
+| `style-creation` | only to make a new style |
+| `reference` | for the folder layout, status meanings, rollback and common tasks |
+
+## Key rules
+
+A summary of what goes wrong most often. The guides hold the full rules.
+
+1. A scene prompt says who is there, what they are doing and where. It never says how an element
+   looks and never names a style: both are attached as images.
+2. Name each element exactly as its reference title does, and list exactly the visible ones.
+3. Keep the picture simple. Ask for no text in it, unless the style allows text.
+4. Work in order: elements until accepted, then key art, then scenes.
+5. Look at the image *and* at the files it is compared with before you score. Reasoning first,
+   then deviations, then the score.
+6. Stop at the first criterion under its threshold. Edit for a local flaw, redraw for a broad one.
+7. If a draw times out, call it again with the same seed: it waits for the first call and does not
+   pay twice.
+8. If a guide is no longer in view (a long session, a summarized conversation, a subagent that
+   writes or scores), call `get_guide` again before going on.
+9. Every draw costs money. Before a large batch, agree on it with the user.
 
 ## Abstractions
 
 * **Style**: a folder (`prompt.md`, `model.json`, `size.json`, `normalization.json`,
   `quality.json`, `reference.png`) that describes a look in general. Reusable. See
-  `dejadrew://guide/style-creation`.
+  the `style-creation` guide.
 * **Project**: a folder. `create_project` copies the style into `<project>/style`; that
   copy is what the project uses from then on. Every tool takes the project path first;
   the server keeps no session state.
@@ -39,17 +66,7 @@ Key art, elements and scenes can each have a `sketch.png` (set with `set_sketch`
 as a composition guide. Prompts are plain markdown files; a human may edit them or add a
 sketch at any time.
 
-## Hierarchy and targets
-
-```
-my_project/
-  style/                    the project's copy of the style
-  elements/<name>/          meta.json {"type": ...}, prompt.md, sketch.png?, image.png
-  key_art/                  prompt.md, elements.json, sketch.png?, image.png
-  boards/<board>/           size.json? (overrides the style size for its scenes)
-    <scene>/                prompt.md, elements.json, sketch.png?, size.json?, image.png
-  .dejadrew/cache.sqlite    image cache, draw log, scores, spend
-```
+## Targets
 
 Names are slugs (`[a-z0-9_-]+`). A **target** is an item's path relative to the project:
 `key_art`, `elements/fox`, `boards/board1/scene1`. Size: scene `size.json`, then board,
@@ -57,7 +74,7 @@ then style; elements and key art always use the style size.
 
 ## Order of work
 
-1. Style: pick or create one (`get_style`, `create_style`, `draw_style_sample`).
+1. Style: pick or create one (`list_styles`, `get_style`, `create_style`, `draw_style_sample`).
 2. `create_project`.
 3. Elements: `add_element`, then `draw_element` each one until accepted.
 4. Key art, if wanted: `set_key_art` with the elements it shows, then `draw_key_art`
@@ -71,18 +88,18 @@ then style; elements and key art always use the style size.
 
 1. Draw (or edit) with a seed. The tool returns the image and the criteria to score, each
    with its threshold and the files to compare against.
-2. Score those criteria with `dejadrew://guide/quality` (reasoning, then deviations,
+2. Score those criteria with the `quality` guide (reasoning, then deviations,
    then the score), in the order given (style, elements, technical, scene), and stop at
    the first one under its threshold.
 3. Call `check_quality` with the target, the seed and the scores.
    * `accept`: done.
    * Not accepted: draw again with the next seed (seed + 1). You may also reword the
-     prompt, or switch to an edit for a local fix.
+     prompt, or switch to an edit for a local fix. Give an edit a new seed too.
    * `stop`: the attempt limit is reached (`scene_attempts` for scenes,
-     `reference_attempts` for elements and key art). Draw `best_seed` again: with unchanged inputs
-     that is a cache hit and restores the best image for free. If `check_quality` notes
-     that `best_seed` was drawn from other inputs, first restore the prompt
-     `get_history` shows for it.
+     `reference_attempts` for elements and key art). Call
+     `restore_image` with the `best_draw` it names: that brings the best image back for
+     free, drawn or edited. If `check_quality` notes that `best_draw` was drawn from other
+     inputs, also set the prompt `get_history` shows for it.
 
 `style/quality.json` holds two threshold sets: `scene_thresholds` (scenes) and
 `reference_thresholds` (elements and key art, the images every scene is drawn from, so
@@ -91,48 +108,5 @@ held to a higher bar). A criterion with a `null` threshold is not scored. With e
 ## Refusals
 
 When the image model refuses, the draw returns `{"status": "blocked", "message": ...}`.
-Reword `prompt.md` (`dejadrew://guide/prompting`, "Refusals") and draw again. Auth,
+Reword `prompt.md` (the `prompting` guide, "Refusals") and draw again. Auth,
 credit and server problems are tool errors: rewording does not help.
-
-## Cache, rollback, history
-
-* The cache key covers the model, quality, the full request text, the attached images,
-  the size and the seed. The same inputs and seed return the stored image and bill
-  nothing.
-* `image.png` is always the most recent draw or edit of its target.
-* **Rollback**: draw again with an earlier seed and the same prompt. `get_history` lists
-  every seed drawn, with its prompt, scores and cost.
-* An edit's result depends on the image it edited, so it is not restored by seed alone.
-
-## Status
-
-`get_status` lists every item with one state:
-
-* `missing`: no image yet.
-* `blocked`: no image, and the last attempt was refused.
-* `stale`: its inputs changed since it was drawn: its prompt, sketch or size, an element
-  image it uses, the key art (for a scene), or the style. Redraw it.
-* `unscored`: drawn but not checked with `check_quality`.
-* `rejected`: checked and not accepted (for example the best of a round that hit the
-  limit).
-* `ok`.
-
-It also returns the spend: total cost, draws, billed draws (cache misses), and billed
-draws whose cost OpenRouter did not report.
-
-## Common tasks
-
-* **Change a design**: edit the element's prompt (`add_element` again) or its sketch,
-  redraw it, then redraw what `get_status` marks `stale`: the key art first if it shows
-  that element, then the scenes.
-* **Add a character**: `add_element`, draw it, update the `elements` of the scenes it
-  appears in (`add_scene` again), draw those.
-* **Another size** (for example 9:16 for vertical video): a new board with that size, or a
-  `size.json` on the scenes; same prompts and elements.
-* **Restyle**: `create_project` with another style, then add the same elements and
-  scenes and draw them.
-* **Artist sketches**: `set_sketch` on each item, then draw.
-* **Imported artwork**: `normalize` an image drawn elsewhere so it matches the project's
-  look.
-* **Sprites, icons, stickers**: a style with `"transparent": true` in
-  `normalization.json` and the asset size in `size.json`.

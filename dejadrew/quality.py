@@ -1,6 +1,6 @@
 """The deterministic quality gate, project status and draw history.
 
-The agent scores each image with the templates in `dejadrew://guide/quality`.
+The agent scores each image with the templates in the `quality` guide (rules/quality.md).
 This module only checks those scores against `style/quality.json`.
 
 Criteria per item kind, scored in the order style, elements, technical, scene,
@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import project, request
+from . import guides, project, request
 from . import style as styles
 from .store import Store, geometric_mean
 
@@ -36,12 +36,25 @@ FIELD_ORDER = ("reasoning", "deviations", "score")
 MIN_REASONING_WORDS = 10
 
 
+# The shared scale of every criterion, as in the quality guide: the first row that applies
+# sets the band. (severity, how many at least, lowest score, highest score, in words)
+BANDS = (
+    ("critical", 1, 0, 24, "any critical"),
+    ("major", 2, 25, 49, "2 or more major"),
+    ("major", 1, 50, 69, "1 major"),
+    ("minor", 3, 70, 84, "3 or more minor"),
+    ("minor", 1, 85, 94, "1-2 minor"),
+    ("minor", 0, 95, 100, "no deviations"),
+)
+_SCALE = "; ".join(f"{words} {lo}-{hi}" for *_, lo, hi, words in reversed(BANDS))
+
+
 class Deviation(BaseModel):
     """One way the image departs from what the criterion asks, with its severity."""
 
     model_config = ConfigDict(extra="forbid")
     severity: Literal["minor", "major", "critical"] = Field(
-        description="As the criterion's severity table in dejadrew://guide/quality defines it.")
+        description="As the criterion's severity table in get_guide(\"quality\") defines it.")
     what: str = Field(description="The deviation, concretely: where it is and what is wrong.")
 
 
@@ -50,8 +63,9 @@ class CriterionScore(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     reasoning: str = Field(description="Written first: what you see, walked through the criterion's checklist.")
-    deviations: list[Deviation] = Field(description="Written second: every deviation the reasoning found; [] if none.")
-    score: int = Field(ge=0, le=100, description="Written last: within the band the deviations set.")
+    deviations: list[Deviation] = Field(description="Written second: every deviation the reasoning found. "
+                                        "[] only when there is none at all: whatever would keep the score under 95 goes here.")
+    score: int = Field(ge=0, le=100, description=f"Written last, inside the band the deviations set: {_SCALE}.")
 
     @model_validator(mode="before")
     @classmethod
@@ -71,7 +85,7 @@ class CriterionScore(BaseModel):
         lo, hi = band(self.deviations)
         if not lo <= self.score <= hi:
             raise ValueError(f"score {self.score} is outside the {lo}-{hi} band its deviations set "
-                             f"({_band_name(self.deviations)}); see dejadrew://guide/quality")
+                             f"({_band_name(self.deviations)}); see get_guide(\"quality\")")
         return self
 
 
@@ -80,19 +94,9 @@ def _counts(deviations: list[Deviation]) -> dict[str, int]:
 
 
 def band(deviations: list[Deviation]) -> tuple[int, int]:
-    """The score range the deviations allow: the shared scale of every criterion."""
+    """The score range the deviations allow."""
     c = _counts(deviations)
-    if c["critical"]:
-        return 0, 24
-    if c["major"] >= 2:
-        return 25, 49
-    if c["major"]:
-        return 50, 69
-    if c["minor"] >= 3:
-        return 70, 84
-    if c["minor"]:
-        return 85, 94
-    return 95, 100
+    return next((lo, hi) for severity, least, lo, hi, _ in BANDS if c[severity] >= least)
 
 
 def _band_name(deviations: list[Deviation]) -> str:
@@ -131,12 +135,37 @@ def criteria(root: Path, style: styles.Style, it: project.Item) -> dict[str, dic
     return out
 
 
+def brief(root: Path, style: styles.Style, it: project.Item) -> dict:
+    """What a draw returns about scoring: the criteria, each with what to judge, and how to go about it."""
+    found = criteria(root, style, it)
+    if not found:
+        return {"criteria": {}}
+    return {
+        "how": "Score with get_guide(\"quality\"): read it now if its severity tables are not in view. Open the files "
+               "in `against`. Take the criteria in the order listed. For each, walk its checklist in the guide and "
+               "describe what you see in the image and in those files, list every deviation, and only then pick "
+               "a score inside the band the deviations set. Stop at the first criterion under its threshold, "
+               "then call check_quality.",
+        "criteria": {name: {**value, "judge": guides.judge(name)} for name, value in found.items()},
+    }
+
+
+def _advice(scores: dict[str, dict], failed: list[str]) -> str:
+    """What to try next, from "After the gate" in the quality guide."""
+    severities = [d["severity"] for n in failed for d in scores[n]["deviations"]]
+    if "critical" in severities or {"style", "scene"} & set(failed):
+        fix = "This is a broad miss: draw again with a new seed, or reword the prompt first."
+    else:
+        fix = "If the deviations are local, edit the image; if not, draw again or reword the prompt first."
+    return fix + " Use a seed this item has not used yet, for an edit too."
+
+
 def check(project_path: str | Path, target: str, seed: int, scores: dict[str, CriterionScore]) -> dict:
     """Store the agent's `scores` for `target` at `seed` and apply the gate.
 
     Returns `accept`, `failed`, the attempts in the current round and the
     limit; once the limit is reached without an accept, also `stop` and
-    `best_seed` (highest geometric mean of the round).
+    `best_draw` and `best_seed` (highest geometric mean of the round).
     """
     root = project.root(project_path)
     style = styles.load(root / "style")
@@ -156,19 +185,25 @@ def check(project_path: str | Path, target: str, seed: int, scores: dict[str, Cr
     accept = not failed
     limit = style.attempt_limit(it.kind)
     with Store(root) as db:
-        input_hash = db.drawn_hash(it.target, seed)
-        if input_hash is None:
+        drawn = db.drawn(it.target, seed)
+        if drawn is None:
             raise ValueError(f"{it.target} was never drawn at seed {seed}.")
-        db.put_scores(it.target, seed, input_hash, clean, accept)
+        db.put_scores(it.target, seed, drawn["input_hash"], clean, accept, drawn["id"])
         attempts = db.round(it.target)
+        best = max(attempts, key=lambda r: geometric_mean(json.loads(r["scores"])))
+        # Scores stored before the draw column existed: the latest draw they can belong to.
+        best_draw = best["draw"] or (db.drawn(it.target, best["seed"], best["input_hash"]) or {"id": None})["id"]
     out = {"status": "ok", "accept": accept, "failed": failed, "attempts": len(attempts), "attempt_limit": limit}
     if not accept and len(attempts) >= limit:
-        best = max(attempts, key=lambda r: geometric_mean(json.loads(r["scores"])))
-        out.update(stop=True, best_seed=best["seed"], best_input_hash=best["input_hash"],
-                   best_scores=json.loads(best["scores"]))
-        if best["input_hash"] != input_hash:
-            out["note"] = ("best_seed was drawn from other inputs: restore the prompt get_history shows "
-                           "for it before drawing it again, or the cache will miss.")
+        out.update(stop=True, best_draw=best_draw, best_seed=best["seed"], best_input_hash=best["input_hash"],
+                   best_scores=json.loads(best["scores"]),
+                   next="Attempt limit reached: call restore_image with best_draw (free), then tell the user what is "
+                        "still wrong with it.")
+        if best["input_hash"] != drawn["input_hash"]:
+            out["note"] = ("best_draw was drawn from other inputs: set the prompt get_history shows for it too, "
+                           "or the restored image shows as stale.")
+    elif not accept:
+        out["next"] = _advice(clean, failed)
     return out
 
 
@@ -217,6 +252,7 @@ def history(project_path: str | Path, target: str) -> dict:
         for d in db.draws(it.target):
             s = scored.get((d["seed"], d["input_hash"]))
             draws.append({
+                "draw": d["id"],
                 "seed": d["seed"],
                 "kind": d["kind"],
                 "time": d["time"],

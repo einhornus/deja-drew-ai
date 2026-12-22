@@ -21,7 +21,7 @@ from dejadrew import imagegen, normalize  # noqa: E402
 from dejadrew import style as styles  # noqa: E402
 
 # --- constants ---------------------------------------------------------------
-STYLE_DIR = REPO / "styles" / "monochrome_sketch"
+STYLE_DIR = REPO / "dejadrew" / "styles" / "monochrome_sketch"
 DATA_DIR = HERE / "data"
 OUTPUT_DIR = HERE / "output"
 EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")

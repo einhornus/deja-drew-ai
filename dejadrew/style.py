@@ -26,6 +26,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .config import STYLES_DIR
 from .imagegen import is_openai
 from .normalize import DrawingStyle
 
@@ -133,6 +134,23 @@ def parse_size(data, where: str) -> tuple[int, int]:
     if not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (w, h)):
         raise ValueError(f"{where} needs positive integer width and height")
     return w, h
+
+
+def bundled() -> dict[str, Path]:
+    """The ready-made styles that come with the package, by name."""
+    return {p.name: p for p in sorted(STYLES_DIR.iterdir()) if (p / "prompt.md").is_file()}
+
+
+def find(name_or_path: str | Path) -> Path:
+    """A style folder from its path or a ready-made style's name. An existing folder wins."""
+    folder = Path(name_or_path).expanduser().resolve()
+    if folder.is_dir():
+        return folder
+    ready = bundled()
+    if str(name_or_path) in ready:
+        return ready[str(name_or_path)]
+    raise FileNotFoundError(f"No style folder at {folder}, and no ready-made style has that name "
+                            f"({', '.join(ready)}). Pass an absolute path or one of those names.")
 
 
 def load(path: str | Path) -> Style:

@@ -3,16 +3,18 @@
     dejadrew serve                  run the MCP server on stdio
     dejadrew measure <image>...     normalization constants for a style
     dejadrew status <project>       item states and spend of a project
+    dejadrew key                    store the OpenRouter key for every agent
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 from pathlib import Path
 
-from . import normalize, quality
+from . import config, normalize, quality
 from . import style as styles
 
 
@@ -40,6 +42,16 @@ def _status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _key(_args: argparse.Namespace) -> int:
+    """Ask for the OpenRouter key without showing it (or read it from a pipe) and store it."""
+    if sys.stdin.isatty():
+        key = getpass.getpass("OpenRouter API key (not shown): ")
+    else:
+        key = sys.stdin.readline().lstrip("\ufeff")
+    print(f"Saved to {config.save_key(key)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse `argv` and run one subcommand. Returns the process exit code."""
     parser = argparse.ArgumentParser(prog="dejadrew", description="Consistent image assets, as an MCP server.")
@@ -51,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("status", help="item states and spend of a project")
     p.add_argument("project")
     p.set_defaults(run=_status)
+    sub.add_parser("key", help="store the OpenRouter key for every agent").set_defaults(run=_key)
     args = parser.parse_args(argv)
     try:
         return args.run(args)

@@ -181,4 +181,4 @@ the image actually shows; which of those match; what is missing or contradicted.
   miss (a critical deviation, or a wrong style or moment) calls for a new seed or a
   reworded prompt; a local one (a wrong colour on one character, one bad hand) for an
   edit.
-* `stop`: draw `best_seed` again to restore the best image.
+* `stop`: call `restore_image` with `best_draw` to bring the best image back.

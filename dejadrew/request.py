@@ -187,9 +187,7 @@ def _content(it: Item) -> str:
         return f"# Character to draw: {name}\nAppearance:\n{prompt}"
     if it.kind == "background":
         return f"# Background to draw: {name}\n{prompt}"
-    if it.kind in ("scene", "key_art"):
-        return f"# Scene to draw\n{prompt}"
-    return f"# Picture to draw\n{prompt}"
+    return f"# Scene to draw\n{prompt}"  # a scene or the key art
 
 
 def _request(
