@@ -1,0 +1,11 @@
+{
+  "model": "google/gemini-3-pro-image",
+  "quality": null,
+  "max_reference_images": 8,
+  "reference_order": [
+    "style",
+    "background",
+    "character",
+    "sketch"
+  ]
+}

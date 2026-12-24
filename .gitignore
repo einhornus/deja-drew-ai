@@ -221,3 +221,7 @@ __marimo__/
 # Generated test results (drawn or normalized images)
 tests/*/output/
 tests/test_drawing/runs/iter*/
+
+# Working files of a style: draw cache and saved versions of the improvement loop
+dejadrew/styles/*/.dejadrew/
+dejadrew/styles/*/samples/v[0-9]*/
