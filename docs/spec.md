@@ -362,12 +362,15 @@ it relies on.
 * `quality`: the QC templates, one per criterion. They also give the output shape expected by `check_quality`, the
   rule "reason first, then score", the shared scale (score bands set by the deviations
   found) and a severity table per criterion.
-* `style-creation`: how to build a style from one image or a few:
+* `style-creation`: how to build a style:
+  * find references into `references/` and pick the best by looks, fit to the style and how
+    easily the model can draw it;
   * write a style paragraph that names no subject;
-  * pick the model and size;
-  * run `measure` for the normalization constants;
-  * choose thresholds;
-  * test with `draw_style_sample`.
+  * run `measure` for the normalization constants, pick the size, the model and thresholds;
+  * redraw the reference with the model;
+  * draw several different scenes with `draw_style_sample`;
+  * run the improvement loop: find the issues (above all an AI feel), change one thing, redraw,
+    compare, keep or roll back. It stops after 100 drawings.
 
   It warns against copying the style of living artists by name and against reusing
   copyrighted images as the reference without the right to use them.

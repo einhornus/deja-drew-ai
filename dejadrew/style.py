@@ -236,8 +236,8 @@ def write(
 
 
 def copy(source: Path, destination: Path) -> None:
-    """Copy a style folder, leaving out its samples and its database."""
-    shutil.copytree(source, destination, ignore=shutil.ignore_patterns("samples", ".dejadrew"))
+    """Copy a style folder, leaving out its candidate references, its samples and its database."""
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns("references", "samples", ".dejadrew"))
 
 
 def measured(drawing: DrawingStyle) -> dict:

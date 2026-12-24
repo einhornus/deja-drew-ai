@@ -11,7 +11,7 @@ GUIDES = {
     "project": "How a project works: order of work, the quality loop, key rules. Read first.",
     "prompting": "Rules for key art, element and scene prompts, boards and refusals. Read before the first prompt.",
     "quality": "The scoring rubric, one per criterion, and the shape check_quality expects. Read before the first score.",
-    "style-creation": "How to build a style folder from one or a few images.",
+    "style-creation": "How to build a style: find references, write it, redraw the reference, improve it in a loop.",
     "reference": "Folder layout, cache and rollback, status meanings, common tasks.",
 }
 

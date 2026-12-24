@@ -62,7 +62,8 @@ my_style/
                         "reference_thresholds": {style, elements, description, technical, scene},
                         "scene_attempts", "reference_attempts"}
   reference.png        the style in general
-  samples/             draw_style_sample output
+  references/          candidate reference images; not read by the code
+  samples/             draw_style_sample output, plus versions and a log kept by the agent
   .dejadrew/           database for the samples
 ```
 
@@ -77,7 +78,7 @@ model `google/gemini-3-pro-image`. OpenAI image models must have a `quality`.
 
 ```
 my_project/
-  style/                       copy of the style (without samples/ and .dejadrew/)
+  style/                       copy of the style (without references/, samples/ and .dejadrew/)
   elements/<name>/             meta.json {"type": "character"|"background"}, prompt.md, sketch.png?, image.png
   key_art/                     optional: prompt.md, elements.json, sketch.png?, image.png
   boards/<board>/size.json     optional size override for its scenes

@@ -135,6 +135,19 @@ def test_key(tmp: Path) -> None:
         os.environ.update(before)
 
 
+def test_style_copy(tmp: Path) -> None:
+    """A project takes the style's own files, not the images it was made from."""
+    source = tmp / "style"
+    styles.copy(config.STYLES_DIR / "monochrome_sketch", source)
+    for name in ("references", "samples", ".dejadrew"):
+        (source / name).mkdir()
+        (source / name / "x.png").write_bytes(b"x")
+    root = project.create(tmp / "copied", source)
+    names = {p.name for p in (root / "style").iterdir()}
+    check("a project's style has no references or samples", names == {
+        "prompt.md", "model.json", "size.json", "normalization.json", "quality.json", "reference.png"}, names)
+
+
 def test_warnings(root: Path) -> None:
     project.add_element(root, "fox", "character", FOX)
     project.add_element(root, "fox_winter", "character", "A fox with a thick coat.")
@@ -233,6 +246,7 @@ def main() -> None:
         test_plugin()
         test_tools()
         test_key(tmp)
+        test_style_copy(tmp)
         check("ready-made style by name", styles.find("monochrome_sketch") == config.STYLES_DIR / "monochrome_sketch")
         root = project.create(tmp / "book", "monochrome_sketch")
         test_warnings(root)
