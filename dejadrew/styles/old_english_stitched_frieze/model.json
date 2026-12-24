@@ -1,0 +1,11 @@
+{
+  "model": "google/gemini-nano-banana-3",
+  "quality": null,
+  "max_reference_images": 8,
+  "reference_order": [
+    "style",
+    "background",
+    "character",
+    "sketch"
+  ]
+}

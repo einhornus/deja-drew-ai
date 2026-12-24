@@ -114,11 +114,12 @@ my_project/
 
 ## Styles
 
-The package comes with one ready-made style, in [`dejadrew/styles/`](dejadrew/styles):
+The package comes with two ready-made styles, in [`dejadrew/styles/`](dejadrew/styles):
 
 | Style | Look |
 |---|---|
 | [`monochrome_sketch`](dejadrew/styles/monochrome_sketch) | delicate graphite pencil sketch on white, naturalist sketchbook style, 1280x720, normalized |
+| [`old_english_stitched_frieze`](dejadrew/styles/old_english_stitched_frieze) | embroidered frieze on bare linen after the Bayeux Tapestry: smooth flat shapes in navy, tan and brick red, no borders or lettering, 1280x720 |
 
 Pass its name to `create_project`, or have the agent build a new one (the `style-creation` guide).
 
