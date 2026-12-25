@@ -5,4 +5,4 @@ judges the images; the server keeps the project, builds each request,
 calls the image model through OpenRouter, normalizes and caches.
 """
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"
