@@ -114,10 +114,11 @@ my_project/
 
 ## Styles
 
-The package comes with three ready-made styles, in [`dejadrew/styles/`](dejadrew/styles):
+The package comes with four ready-made styles, in [`dejadrew/styles/`](dejadrew/styles):
 
 | Style | Look |
 |---|---|
+| [`middle_english_painted_margins`](dejadrew/styles/middle_english_painted_margins) | margin painting from an English psalter of about 1330: fine brown pen, worn body colour on bare vellum, odd sideways-looking people and one curling vine, 1536x1024 |
 | [`monochrome_sketch`](dejadrew/styles/monochrome_sketch) | delicate graphite pencil sketch on white, naturalist sketchbook style, 1280x720, normalized |
 | [`old_english_stitched_frieze`](dejadrew/styles/old_english_stitched_frieze) | embroidered frieze on bare linen after the Bayeux Tapestry: smooth flat shapes in navy, tan and brick red, no borders or lettering, 1280x720 |
 | [`soviet_poster`](dejadrew/styles/soviet_poster) | Soviet agitation poster of the 1920s-30s: flat black and vermilion on cream paper, brush contours, heavy hand-cut Russian slogans (text allowed; a scene that quotes none gets a short one), 1024x1536 |

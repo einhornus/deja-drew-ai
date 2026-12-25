@@ -1,0 +1,17 @@
+{
+  "scene_thresholds": {
+    "style": 80,
+    "elements": 80,
+    "technical": 70,
+    "scene": 80
+  },
+  "reference_thresholds": {
+    "style": 80,
+    "elements": 90,
+    "description": 90,
+    "technical": 70,
+    "scene": 90
+  },
+  "scene_attempts": 5,
+  "reference_attempts": 15
+}
