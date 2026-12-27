@@ -175,7 +175,7 @@ is fixed in code, so the same inputs always give the same request.
 | `sketch` | the item's own `sketch.png` |
 
 For an edit, the current `image.png` is attached first, before the groups. A request with
-more images than `max_reference_images` is an error that lists the images. Nothing is
+more images than `max_reference_images`, or than the model takes (`sizes.max_references`), is an error that lists the images. Nothing is
 dropped silently.
 
 **Parts**: the message interleaves text blocks and images (`Request.parts`), so each image
@@ -228,6 +228,13 @@ The image comes from `message.images[0]`. The key check, the headers and the err
 `ImageGenError.blocked` is true for HTTP 400/403/451, for an error object with one of
 those codes, and for a response with no image. Rewording the prompt may help in those
 cases. Auth, credit, rate-limit and server errors are not blocked.
+
+**Requests that are too big.** Providers cap the size of a request, and their answer may not say so
+(Seedream: 400 "Unsupported image URL scheme"). So any 400 or 413 to a request with more than
+`COMPACT_BYTES` of images is followed by one more try with `compact` copies: JPEG at full size, else
+the largest common side that fits. Only the copies sent change, not the files, the hashes or the cache
+key. A moderation refusal of a large request is therefore asked twice; refusals are not billed. A 413
+that remains is a tool error, not `blocked`.
 
 The key comes from `OPENROUTER_API_KEY`, else the nearest `.env` at or above the working
 directory, else `~/.dejadrew/.env`, which `dejadrew key` writes (`config.api_key`). An empty

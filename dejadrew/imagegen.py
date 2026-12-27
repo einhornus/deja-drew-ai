@@ -6,6 +6,11 @@ differs. Many image models are served only on `/api/v1/images`, which has no
 interleaved content, and answer 404 here. `MODELS.md` lists the ones that work.
 The request is one user message whose content interleaves text blocks and
 images, in the order given.
+
+Providers limit the size of a request and few say so: Seedream answers 400 "Unsupported image
+URL scheme". So when a request with more than `COMPACT_BYTES` of images is refused, `generate`
+sends it once more with compact copies of them (`compact`). The files are never changed.
+
 Caching is the caller's job (`store.Store`).
 """
 
@@ -25,6 +30,11 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 
 _MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 
+# Seedream drew from 5.8 MB of reference files and refused 6.6 MB (base64 adds a third), 2026-12-27.
+COMPACT_BYTES = 5_500_000
+_COMPACT_SIDES = (None, 2048, 1536, 1024, 768)  # px, the longest side to try, None for full size
+_TOO_BIG_STATUSES = {400, 413}  # what a request that is too big may be answered with
+
 # 400 (moderation / content policy), 403 (flagged input), 451 (unavailable for legal reasons)
 _BLOCK_STATUSES = {400, 403, 451}
 
@@ -32,11 +42,13 @@ _BLOCK_STATUSES = {400, 403, 451}
 class ImageGenError(RuntimeError):
     """`blocked` is True when the model refused this prompt (moderation, no
     image returned): a different prompt may pass. False for auth, credit,
-    rate-limit and server errors, where rewording changes nothing."""
+    rate-limit and server errors, where rewording changes nothing.
+    `status` is the HTTP or error code of the answer, when there is one."""
 
-    def __init__(self, message: str, blocked: bool = False):
+    def __init__(self, message: str, blocked: bool = False, status: int | None = None):
         super().__init__(message)
         self.blocked = blocked
+        self.status = status
 
 
 def is_openai(model: str) -> bool:
@@ -60,8 +72,8 @@ def decode(data: bytes) -> Image.Image:
     return img.convert("RGB")
 
 
-def _data_url(path: Path, weak_color: str = "white") -> str:
-    """A reference image as a base64 `data:` URL for the request body.
+def _encoded(path: Path, weak_color: str = "white") -> tuple[str, bytes]:
+    """A reference image as it is sent: its media type and bytes.
 
     One with transparency, such as an image whose background was removed, is sent on
     `weak_color`: models differ in what they put behind it, and black is common.
@@ -75,11 +87,40 @@ def _data_url(path: Path, weak_color: str = "white") -> str:
         with Image.open(io.BytesIO(data)) as img:
             backdrop.flatten(ImageOps.exif_transpose(img), weak_color).save(buffer, "PNG")
         media_type, data = "image/png", buffer.getvalue()
-    return f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+    return media_type, data
 
 
-def message_content(parts: Sequence[str | Path], weak_color: str = "white") -> list[dict]:
+def compact(images: list[tuple[str, bytes]]) -> list[tuple[str, bytes]]:
+    """Copies of the encoded `images` that take at most `COMPACT_BYTES` together.
+
+    JPEG at full size when that is enough, else the largest of `_COMPACT_SIDES` that fits, the
+    same for every image. An image whose copy would be no smaller is kept. Always the same for the same images.
+    """
+    opened = [decode(data) for _, data in images]
+    copies = images
+    for side in _COMPACT_SIDES:
+        copies = []
+        for original, img in zip(images, opened, strict=True):
+            if side:
+                img = img.copy()
+                img.thumbnail((side, side), Image.Resampling.LANCZOS)
+            buffer = io.BytesIO()
+            img.save(buffer, "JPEG", quality=95, subsampling=0)
+            copy = ("image/jpeg", buffer.getvalue())
+            copies.append(copy if len(copy[1]) < len(original[1]) else original)
+        if _bytes(copies) <= COMPACT_BYTES:
+            break
+    return copies
+
+
+def _bytes(images: list[tuple[str, bytes]]) -> int:
+    return sum(len(data) for _, data in images)
+
+
+def message_content(parts: Sequence[str | Path], weak_color: str = "white", small: bool = False) -> list[dict]:
     """The user message content for `parts`, checking the request layout first.
+
+    With `small`, the images are sent as `compact` copies when they are over `COMPACT_BYTES`.
 
     Every image must come right after a text block that describes it, and
     the request must end with text (the rules, style and content). A request
@@ -93,8 +134,12 @@ def message_content(parts: Sequence[str | Path], weak_color: str = "white") -> l
             raise ValueError(f"Malformed image request: image {part} has no description right before it.")
         if not isinstance(part, (str, Path)):
             raise ValueError(f"Malformed image request: unexpected part {part!r}.")
+    images = [_encoded(p, weak_color) for p in parts if isinstance(p, Path)]
+    if small and _bytes(images) > COMPACT_BYTES:
+        images = compact(images)
+    urls = iter([f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}" for kind, data in images])
     return [
-        {"type": "image_url", "image_url": {"url": _data_url(p, weak_color)}} if isinstance(p, Path) else {"type": "text", "text": p}
+        {"type": "image_url", "image_url": {"url": next(urls)}} if isinstance(p, Path) else {"type": "text", "text": p}
         for p in parts
     ]
 
@@ -115,12 +160,13 @@ def post(url: str, body: dict, timeout: float = 300.0) -> dict:
     except httpx.HTTPError as exc:
         raise ImageGenError(f"{model} failed: no answer from OpenRouter ({exc!r})") from exc
     if r.status_code >= 400:
-        raise ImageGenError(f"{model} failed ({r.status_code}): {r.text[:400]}", blocked=r.status_code in _BLOCK_STATUSES)
+        raise ImageGenError(f"{model} failed ({r.status_code}): {r.text[:400]}", blocked=r.status_code in _BLOCK_STATUSES,
+                            status=r.status_code)
     data = r.json()
     if data.get("error"):
         error = data["error"]
         code = error.get("code") if isinstance(error, dict) else None
-        raise ImageGenError(f"{model} failed: {str(error)[:400]}", blocked=code in _BLOCK_STATUSES)
+        raise ImageGenError(f"{model} failed: {str(error)[:400]}", blocked=code in _BLOCK_STATUSES, status=code)
     return data
 
 
@@ -128,6 +174,15 @@ def cost(data: dict) -> float | None:
     """The cost in credits an OpenRouter answer reports, or None."""
     value = (data.get("usage") or {}).get("cost")
     return float(value) if isinstance(value, (int, float)) else None
+
+
+def _too_big(exc: ImageGenError) -> ImageGenError:
+    """`exc`, with what to do about it when it says that the request is too big (413)."""
+    if exc.status != 413:
+        return exc
+    return ImageGenError(f"{exc}. The request is too big even with compact copies of its reference images. Do not shrink or "
+                         "replace image files: attach fewer (get_guide('reference'), \"Too many reference images\").",
+                         status=413)
 
 
 def _download(url: str, timeout: float) -> bytes:
@@ -170,7 +225,17 @@ def generate(
         body["image_config"]["image_size"] = image_size
     if quality and is_openai(model):
         body["image_config"]["quality"] = quality
-    data = post(URL, body, timeout)
+    try:
+        data = post(URL, body, timeout)
+    except ImageGenError as exc:  # a refused request is not billed
+        smaller = message_content(parts, weak_color, small=True) if exc.status in _TOO_BIG_STATUSES else content
+        if smaller == content:
+            raise _too_big(exc) from exc
+        body["messages"][0]["content"] = smaller
+        try:
+            data = post(URL, body, timeout)
+        except ImageGenError as again:
+            raise _too_big(again) from again
     message = ((data.get("choices") or [{}])[0]).get("message") or {}
     found = message.get("images") or []
     if not found:

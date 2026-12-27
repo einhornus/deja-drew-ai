@@ -213,13 +213,14 @@ def _request(
         refs = [(*EDIT_REF, current), *refs]
         parts = _parts(style, kind, refs, f"{content}\n\n# Change to make in reference image 1\n{instruction.strip()}")
     images = [(title, path) for title, _, path in refs]
-    if len(images) > style.max_reference_images:
+    most = sizes.max_references(style.model)
+    limit = min(style.max_reference_images, most)
+    if len(images) > limit:
         listed = "; ".join(f"{n}. {title}" for n, (title, _) in enumerate(images, 1))
-        raise ValueError(
-            f"This request attaches {len(images)} images and config.json allows "
-            f"{style.max_reference_images}. Drop {len(images) - style.max_reference_images}: remove "
-            f"elements from elements.json or the sketch, or raise max_reference_images. Attached: {listed}"
-        )
+        why = (f"{style.model} takes at most {most}" if most <= style.max_reference_images
+               else f"config.json allows {limit} (max_reference_images; {style.model} takes up to {most})")
+        raise ValueError(f"This request attaches {len(images)} images and {why}. Drop {len(images) - limit}, in the order "
+                         f"get_guide('reference') gives under \"Too many reference images\". Attached: {listed}")
     return Request(style.model, style.quality, parts, images, size, native, input_hash, style.weak_color)
 
 

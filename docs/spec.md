@@ -152,7 +152,7 @@ path of a drawable item relative to the project: `key_art`, `elements/fox` or
 **The model:**
 * `quality` is required for OpenAI image models (`low|medium|high|auto`) and sent only
   to them.
-* `max_reference_images` is the total cap on attached images. A request over the cap is
+* `max_reference_images` is the total cap on attached images; the model's own limit applies too. A request over either is
   refused with an error that names what to drop. Images are never silently dropped.
 * `reference_order` is the order of image groups in the request. Models handle reference
   images differently, so the order is set per model. For an edit, the image being edited
@@ -274,6 +274,8 @@ it is attached, and the list of images without drawing, so the agent can check t
   `{"status": "blocked", "message": ...}` instead of an error. The agent rewords
   `prompt.md` (by suggestion and mood, see the prompting rules) and draws again.
   Errors for auth, credit or server problems are raised as tool errors.
+* **Large requests.** When a request with large reference images is refused, the server sends it
+  once more with compact copies of them. The agent never changes image files for this.
 * **Spend.** The cost of each draw comes from OpenRouter usage accounting when it is
   available, and is logged in `draws`. Background removals are logged in `cutouts` and count
   in the project spend.

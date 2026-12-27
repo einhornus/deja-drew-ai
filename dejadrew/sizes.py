@@ -75,6 +75,26 @@ _MODELS = {
 
 MODELS = tuple(_MODELS)  # every supported model
 
+# The most reference images each model takes in one request ("Max refs" in MODELS.md).
+_MAX_REFERENCES = {
+    "google/gemini-2.5-flash-image": 4,  # OpenRouter lists 3, but 4 worked
+    "openai/gpt-5.4-image-2": 16,
+    "bytedance-seed/seedream-5-5": 10,
+    "black-forest-labs/flux.2-klein-4b": 4,
+    "black-forest-labs/flux.2-pro": 8,
+    "black-forest-labs/flux.2-flex": 8,
+    "black-forest-labs/flux.2-max": 8,
+    "sourceful/riverflow-v2.5-fast": 4,
+    "sourceful/riverflow-v2.5-pro": 10,
+    "sourceful/riverflow-v2.6-pro": 10,
+    "sourceful/riverflow-v2.7-pro": 10,
+}
+
+
+def max_references(model: str) -> int:
+    """The most reference images `model` takes in one request."""
+    return _MAX_REFERENCES.get(model, 14)
+
 
 class Native(NamedTuple):
     """How to ask a model for one of its sizes."""

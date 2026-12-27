@@ -245,7 +245,7 @@ scene, an element or the key art can override any of them in a `config.json` of 
   another only when the user asks for it, when this one lacks the size you need (see "When the
   size you want is not supported"), or when the improvement loop shows that it cannot draw the style. OpenAI models need `quality` (`low`, `medium`, `high`, `auto`); use
   `null` for others.
-* `max_reference_images` (default 8: the total images one request may attach) and `reference_order` (default style, background, character,
+* `max_reference_images` (default 8: the total images one request may attach; a model that takes fewer has the last word) and `reference_order` (default style, background, character,
   sketch) are only in the file, not in `create_style`. Some models weigh the first or the last image more; change the order per
   model if results show it.
 

@@ -118,3 +118,8 @@ A draw returns the thresholds that apply to its item, overrides included.
 When the image model refuses, the draw returns `{"status": "blocked", "message": ...}`.
 Reword `prompt.md` (the `prompting` guide, "Refusals") and draw again. Auth,
 credit and server problems are tool errors: rewording does not help.
+
+You never have to make a request smaller: when the model refuses large reference images, the server
+sends compact copies by itself. Never shrink, crop, recompress or replace an `image.png` or
+`reference.png` to get a draw through. If a draw says there are too many reference images, follow
+"Too many reference images" in the `reference` guide.

@@ -83,6 +83,18 @@ removals, and billed calls whose cost OpenRouter did not report.
 * **"cannot draw WxH"**: nothing is resized, so the model must draw that size itself. Tell the
   user, and agree on one of the sizes the error lists before you change `config.json`: the
   images already drawn at the old size become `stale`.
+* **Too many reference images**: a request may attach `max_reference_images`, and never more than
+  the model takes; an edit attaches the current image too. The error says how many to drop. Always
+  go in this order, and stop as soon as the request fits (`preview_request` checks it for free):
+  1. If the error says `config.json` is the limit and the model takes enough, raise
+     `max_reference_images` in the style's `config.json`. Nothing becomes stale.
+  2. If it is an edit, redraw with a reworded prompt instead: that attaches one image less.
+  3. Drop from `elements` those the prompt does not name.
+  4. Remove the sketch (`set_sketch` with an empty path) and put its layout in the prompt.
+  5. Drop the elements that are smallest or furthest away in the picture, and describe each in
+     the prompt in a few words from its own prompt.
+  6. If a main character would have to go, stop and ask the user: split the scene in two, or use a
+     model that takes more images (that makes the drawn images stale).
 * **Restyle**: `create_project` with another style, then add the same elements and
   scenes and draw them.
 * **Artist sketches**: `set_sketch` on each item, then draw.

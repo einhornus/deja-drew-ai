@@ -160,8 +160,12 @@ What went wrong most often:
 ## Prices and reference limits
 
 "Extra for 4 references" is what the `tests/test_drawing` request (four references and a long
-prompt) added to the price of the image. "Max refs" is the limit OpenRouter lists: keep
-`max_reference_images` (8 by default) at or below it.
+prompt) added to the price of the image. "Max refs" is the limit OpenRouter lists. A request over it,
+or over `max_reference_images` (8 by default), is refused before anything is sent.
+
+The total size of the references matters too, and it is not published. On 2026-12-27
+`seedream-5-0-flash` drew from 5.8 MB of files and refused 6.6 MB (with "Unsupported image URL scheme"),
+while `gemini-nano-banana-2.1` drew from 19.7 MB. When a large request is refused, DejaDrew sends it again with compact copies.
 
 | Model | Max refs | Extra for 4 references | Full charge, 16:9, default tier |
 |---|---|---|---|

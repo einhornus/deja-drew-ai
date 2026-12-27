@@ -311,7 +311,7 @@ def test_bg_removal(tmp: Path) -> None:
     check("a drawn image loses its background", image.mode == "RGBA" and image.getpixel((5, 5)) == (255, 255, 255, 0)
           and image.getpixel((600, 360))[3] == 255, image.mode)
     check("tags say what ran", (tags["normalized"], tags["bg_removed"]) == ("0", "1"), tags)
-    sent = Image.open(io.BytesIO(base64.b64decode(imagegen._data_url(fox.image).split(",", 1)[1])))
+    sent = Image.open(io.BytesIO(base64.b64decode(imagegen.message_content(["Fox", fox.image, "Draw."])[1]["image_url"]["url"].split(",", 1)[1])))
     check("a transparent reference is sent on white", sent.mode == "RGB" and sent.getpixel((5, 5)) == (255, 255, 255))
     shown, note = backdrop.sheet(image, "white", "magenta")
     check("the agent sees it on white and on a colour", shown.mode == "RGB" and shown.size == (1376, 1552)
@@ -601,6 +601,11 @@ def test_config_overrides(tmp: Path) -> None:
     (plain.dir / "config.json").write_text('{"max_reference_images": 1}')
     ok, why = raises(lambda: request.build(root, style, plain), "config.json allows 1")
     check("and cap them", ok, why)
+    (plain.dir / "config.json").write_text('{"max_reference_images": 20}')
+    real, sizes._MAX_REFERENCES = sizes._MAX_REFERENCES, {project.styled(root, style, plain.dir).model: 1}
+    ok, why = raises(lambda: request.build(root, style, plain), "takes at most 1", "Too many reference images")
+    sizes._MAX_REFERENCES = real
+    check("but never over what the model takes", ok, why)
     (plain.dir / "config.json").write_text('{"nonsense": 1}')
     check("a broken config.json does not break the status of the others", (state(plain), state(loose)) == ("stale", "ok"))
 
@@ -716,6 +721,60 @@ def test_image_call() -> None:
         imagegen.post = real
 
 
+def test_big_requests(tmp: Path) -> None:
+    """A refused request with large references is sent once more with compact copies; the files stay as they are."""
+    rng = np.random.default_rng(1)
+    paths = []
+    for n in range(3):
+        paths.append(tmp / f"noise{n}.png")
+        Image.fromarray(rng.integers(0, 256, (1100, 1400, 3), np.uint8)).save(paths[-1])
+    before = [p.read_bytes() for p in paths]
+    parts = [x for p in paths for x in ("A reference", p)] + ["Draw a fox."]
+    sent, answers = [], []
+    drawn = {"choices": [{"message": {"images": [{"image_url": {"url": "data:image/png;base64," + base64.b64encode(png(9)).decode()}}]}}]}
+
+    def answer(url, body, timeout=300.0):
+        urls = [p["image_url"]["url"] for p in body["messages"][0]["content"] if p["type"] == "image_url"]
+        sent.append([base64.b64decode(u.split(",", 1)[1]) for u in urls])
+        status = answers.pop(0)
+        if status:
+            raise imagegen.ImageGenError(f"failed ({status})", blocked=status in imagegen._BLOCK_STATUSES, status=status)
+        return drawn
+
+    def call(statuses, what=parts):
+        sent.clear()
+        answers[:] = statuses
+        try:
+            return imagegen.generate("bytedance-seed/seedream-5-0-flash", what, "16:9", 1)[0]
+        except imagegen.ImageGenError as exc:
+            return exc
+
+    real, imagegen.post = imagegen.post, answer
+    try:
+        check("a large request goes out as it is", call([None]) == png(9) and sent == [before])
+        for status in (400, 413):
+            ok = call([status, None]) == png(9)
+            check(f"after a {status} it is sent again, compact", ok and len(sent) == 2 and sent[0] == before
+                  and sum(map(len, sent[1])) <= imagegen.COMPACT_BYTES, [sum(map(len, s)) for s in sent])
+        first = sent[1]
+        call([413, None])
+        check("the compact copies are always the same", sent[1] == first)
+        check("and the files are untouched", [p.read_bytes() for p in paths] == before)
+        exc = call([400, 400])
+        check("a refusal of the compact request is blocked", len(sent) == 2 and exc.blocked)
+        exc = call([413, 413])
+        check("still too big is an error that says what to do", not exc.blocked and "Too many reference images" in str(exc), exc)
+        check("no second try for credit or a flagged prompt",
+              all(isinstance(call([s]), imagegen.ImageGenError) and len(sent) == 1 for s in (402, 403)))
+        small = tmp / "small.png"
+        small.write_bytes(png(50))
+        check("nor for a small request", call([400], ["A reference", small, "Draw."]).blocked and len(sent) == 1)
+    finally:
+        imagegen.post = real
+    guide = guides.read("reference")
+    check("the guide has the section the errors name", "Too many reference images" in guide)
+
+
 def raises(call, *words: str) -> tuple[bool, str]:
     """Whether `call` raises a ValueError whose message has all of `words`."""
     try:
@@ -734,6 +793,9 @@ def test_sizes(tmp: Path) -> None:
         check(f"MODELS.md has {model} and its sizes", model.split("/")[1] in text and set(known) <= documented, set(known) - documented)
         shapes = [abs(w / h - eval(n.aspect_ratio.replace(":", "/"))) < 0.05 for (w, h), n in known.items()]
         check(f"the sizes of {model} fit their ratios", all(shapes) and len(known) % 10 == 0, known)
+    listed = {m: int(n) for m, n in re.findall(r"^\| `([\w.-]+/[\w.-]+)` \| (?:\d+ \()?(\d+)", text, re.M)}
+    ours = {m: sizes.max_references(m) for m in sizes.MODELS}
+    check("MODELS.md has the reference limits", listed == ours, set(listed.items()) ^ set(ours.items()))
     check("MODELS.md has no other size", documented == {s for m in sizes._MODELS for s in sizes.of(m)},
           documented - {s for m in sizes._MODELS for s in sizes.of(m)})
     guide = guides.read("style-creation")
@@ -805,6 +867,7 @@ def main() -> None:
         test_plugin()
         test_tools()
         test_image_call()
+        test_big_requests(tmp)
         test_key(tmp)
         test_style_copy(tmp)
         check("ready-made style by name", styles.find("monochrome_sketch") == config.STYLES_DIR / "monochrome_sketch")
