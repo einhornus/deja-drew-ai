@@ -114,7 +114,7 @@ def list_styles() -> dict:
 
 @tool("Read a style", "read")
 def get_style(style_path: str) -> dict:
-    """Return the parsed, validated style folder (prompt, model, output, quality, reference),
+    """Return the parsed, validated style folder (prompt, config, reference),
     and `monochrome`: whether reference.png has no colour, so prompts should name none.
     Takes an absolute path (a project's copy too: <project>/style) or a name from list_styles. See get_guide('style-creation')."""
     return styles.load(styles.find(style_path)).describe()
@@ -139,8 +139,8 @@ def create_style(
     """Write and validate a style folder at an absolute path. `prompt` is the style paragraph and names no subject.
     `width` and `height` must be a size `model` can draw, as nothing is ever resized: another one is an error that lists them.
     `quality` (low|medium|high|auto) is required for OpenAI image models, else null.
-    `reference_image` is copied to reference.png, without its background when `bg_removal` is on (about $0.01). The size and
-    switches and colours go to output.json; a board or an item can override each of them later:
+    `reference_image` is copied to reference.png, without its background when `bg_removal` is on (about $0.01). The settings
+    go to config.json; a board or an item can override any of them later:
     `normalization` pulls every image toward the stroke width and tones measured from reference.png;
     `no_text` makes the request forbid text in images; `bg_removal` is for looks that need no
     background (game sprites, icons, stickers): it makes the background of every image transparent, key art and
@@ -152,7 +152,7 @@ def create_style(
     missing ones get defaults. Follow get_guide('style-creation')."""
     return styles.write(path, prompt, width, height, model, quality, reference_image, normalization=normalization,
                         no_text=no_text, bg_removal=bg_removal, weak_color=weak_color, strong_color=strong_color,
-                        quality_rules=quality_rules).describe()
+                        rules=quality_rules).describe()
 
 
 @tool("Draw a style sample", "draw", structured=False)
@@ -202,12 +202,17 @@ def add_board(
     bg_removal: bool | None = None,
     weak_color: str | None = None,
     strong_color: str | None = None,
+    model: str | None = None,
+    quality: str | None = None,
+    quality_rules: dict | None = None,
 ) -> dict:
-    """Create a board folder (a named group of scenes). The size, switches and colours, when given, override
-    the style's output.json for its scenes; leave them out to use the style's."""
+    """Create a board folder (a named group of scenes). The settings, when given, override the style's
+    config.json for its scenes; leave them out to use the style's. They mean what they do in create_style;
+    `quality_rules` may hold only the thresholds that change."""
     folder = projects.add_board(projects.root(project), name, width=width, height=height,
                                 normalization=normalization, no_text=no_text, bg_removal=bg_removal,
-                                weak_color=weak_color, strong_color=strong_color)
+                                weak_color=weak_color, strong_color=strong_color,
+                                model=model, quality=quality, quality_rules=quality_rules)
     return {"status": "ok", "path": str(folder)}
 
 
@@ -225,14 +230,18 @@ def add_scene(
     bg_removal: bool | None = None,
     weak_color: str | None = None,
     strong_color: str | None = None,
+    model: str | None = None,
+    quality: str | None = None,
+    quality_rules: dict | None = None,
 ) -> dict:
     """Add or update a scene: its prompt (the scene only: who, doing what, where; no looks, no style)
-    and the elements visible in it. The size, switches and colours, when given, override
-    the board's and the style's output.json; leave them out to use those. Draws nothing. See get_guide('prompting')."""
+    and the elements visible in it. The settings, when given, override
+    the board's and the style's config.json, as in add_board; leave them out to use those. Draws nothing. See get_guide('prompting')."""
     root = projects.root(project)
     it = projects.add_scene(root, board, scene, prompt, elements, width=width, height=height,
                             normalization=normalization, no_text=no_text, bg_removal=bg_removal,
-                                weak_color=weak_color, strong_color=strong_color)
+                            weak_color=weak_color, strong_color=strong_color,
+                            model=model, quality=quality, quality_rules=quality_rules)
     return _written(root, it, it.dir)
 
 
@@ -317,7 +326,7 @@ def restore_image(project: str, target: str, draw: int) -> list:
 @tool("Normalize an image", "write")
 def normalize(project: str, image_path: str) -> dict:
     """Post-process an image the server did not draw (imported artwork), in place, the way draws are:
-    background removal, then normalization, whichever output.json turns on (that
+    background removal, then normalization, whichever config.json turns on (that
     of the item whose folder holds the image, else the style's). Removing a background costs about $0.01. An image already
     done is left alone."""
     return drawing.normalize_file(project, image_path)
@@ -326,7 +335,7 @@ def normalize(project: str, image_path: str) -> dict:
 @tool("View an image for scoring", "read", structured=False)
 def view_image(project: str, image_path: str) -> list:
     """Make the picture to score an image from, inline. A transparent image is shown twice, on the weak_color
-    and on the strong_color of its output.json settings; any other as it is. Draws return this picture
+    and on the strong_color of its config.json settings; any other as it is. Draws return this picture
     already: use the tool for the transparent files to compare against, and to look at an image again.
     Writes nothing and is free. Takes an absolute path."""
     return _drawn(*drawing.view(project, image_path))

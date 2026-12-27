@@ -8,7 +8,7 @@
                                           before any scene
     <project>/boards/<board>/<scene>/prompt.md, elements.json
     every item folder: sketch.png? image.png?
-    every item and board folder: output.json?  overrides for the images below it
+    every item and board folder: config.json?  overrides of the style's settings for the images below it
 
 A target is the path of a drawable item relative to the project:
 `key_art`, `elements/<name>` or `boards/<board>/<scene>`.
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
@@ -123,22 +123,27 @@ def items(project_root: Path) -> list[Item]:
 
 
 def styled(project_root: Path, style: styles.Style, folder: Path) -> styles.Style:
-    """`style` with the output settings that apply to an image in `folder`.
+    """`style` with the settings that apply to an image in `folder`.
 
-    Each setting comes from the deepest output.json that has it: the item's own, then its
+    Each setting comes from the deepest config.json that has it: the item's own, then its
     board's (for a scene), then the style's.
     """
+    return style.override(_overrides(project_root, folder))
+
+
+def _overrides(project_root: Path, folder: Path) -> dict:
+    """The settings the config.json files between the project and `folder` override, the deepest one winning."""
     try:
         parts = folder.relative_to(project_root).parts
     except ValueError:  # outside the project
-        return style
+        return {}
     if not parts or parts[0] not in ("key_art", "elements", "boards"):
-        return style
+        return {}
     top = 1 if parts[0] == "key_art" else 2  # `elements` and `boards` only hold folders
     found = {}
     for depth in range(top, len(parts) + 1):
-        found.update(styles.read_output(project_root.joinpath(*parts[:depth])))
-    return replace(style, **found)
+        found = styles.merge(found, styles.read_config(project_root.joinpath(*parts[:depth])))
+    return found
 
 
 def summary(project_root: Path) -> dict:
@@ -194,12 +199,12 @@ def add_element(project_root: Path, name: str, kind: str, prompt: str) -> Item:
     return item(project_root, f"elements/{name}")
 
 
-def add_board(project_root: Path, name: str, **output) -> Path:
-    """Create a board folder. `output` holds overrides for its output.json; None leaves a setting alone."""
-    _check_size(project_root, output)
+def add_board(project_root: Path, name: str, **config) -> Path:
+    """Create a board folder. `config` holds overrides for its config.json; None leaves a setting alone."""
     folder = project_root / "boards" / slug(name, "board")
+    config = _checked(project_root, folder, config)
     folder.mkdir(parents=True, exist_ok=True)
-    styles.write_output(folder, output)
+    styles.write_config(folder, config)
     return folder
 
 
@@ -209,21 +214,21 @@ def add_scene(
     scene: str,
     prompt: str,
     elements: list[str],
-    **output,
+    **config,
 ) -> Item:
-    """Write a scene's prompt.md and elements.json, and the overrides in `output` to its output.json.
+    """Write a scene's prompt.md and elements.json, and the overrides in `config` to its config.json.
 
     The board and every listed element must already exist.
     """
-    _check_size(project_root, output)
     board_dir = project_root / "boards" / slug(board, "board")
     if not board_dir.is_dir():
         raise ValueError(f"No board {board!r}. Add it with add_board.")
     names = _element_names(project_root, elements)
     folder = board_dir / slug(scene, "scene")
+    config = _checked(project_root, folder, config)
     _write_prompt(folder, prompt)
     write_json(folder / "elements.json", names)
-    styles.write_output(folder, output)
+    styles.write_config(folder, config)
     return item(project_root, f"boards/{board}/{scene}")
 
 
@@ -286,9 +291,20 @@ def _write_prompt(folder: Path, prompt: str) -> None:
     (folder / "prompt.md").write_text(prompt.strip() + "\n", encoding="utf-8")
 
 
-def _check_size(project_root: Path, output: dict) -> None:
-    """Refuse half a size, and one the project's model cannot draw."""
-    if (output.get("width") is None) != (output.get("height") is None):
+def _checked(project_root: Path, folder: Path, config: dict) -> dict:
+    """The overrides in `config` that are not None, checked with the settings `folder` has already.
+
+    `quality_rules` is taken apart into its settings. Refuses half a size, and a size and
+    model that do not go together.
+    """
+    config = {key: value for key, value in config.items() if value is not None}
+    config.update(styles.quality_rules(config.pop("quality_rules", None)))
+    if ("width" in config) != ("height" in config):
         raise ValueError("give both width and height, as positive integers")
-    if output.get("width") is not None:
-        sizes.native(styles.load(project_root / "style").model, output["width"], output["height"])
+    if not config:
+        return config
+    config = styles.check_config(config, folder / "config.json")
+    found = styles.load(project_root / "style").override(styles.merge(_overrides(project_root, folder), config))
+    if {"model", "width"} & set(config):
+        sizes.native(found.model, found.width, found.height)
+    return config

@@ -25,13 +25,13 @@ Before each release bump the version in both `dejadrew/__init__.py` and `.claude
 ## Architecture
 
 - `server.py`: tool and resource registration. Tools take the project path first and keep no state. Expected failures (`ValueError`, `OSError`, `ImageGenError`, sqlite) become `ToolError`s; a moderation refusal is not an error but `{"status": "blocked"}`.
-- `style.py`: parses and validates a style folder strictly (`prompt.md`, `model.json`, `output.json`, `quality.json`, `reference.png`).
-- `project.py`: folder layout, targets (`key_art`, `elements/<name>`, `boards/<board>/<scene>`), the `output.json` cascade (`styled`: each setting from the item, else its board, else the style), writers, PNG tag reader.
+- `style.py`: parses and validates a style folder strictly (`prompt.md`, `config.json`, `reference.png`); reads, merges and writes `config.json`, whole or partial.
+- `project.py`: folder layout, targets (`key_art`, `elements/<name>`, `boards/<board>/<scene>`), the `config.json` cascade (`styled`: each setting, of any kind, from the item, else its board, else the style), writers, PNG tag reader.
 - `request.py`: deterministic request assembly (labelled reference images in the style's `reference_order`, rules, type rules, style paragraph, content last). `input_hash` (no seed, no edit) drives `stale`; `cache_key(seed)` drives the cache. Changing any rule text there makes every existing image stale.
 - `sizes.py`: the sizes each supported model can draw and the ratio and tier to ask for; `native` refuses any other size or model. Keep it in step with `MODELS.md` (an offline check compares them).
 - `guides.py`: the guides (`rules/*.md`, the only place rules are written) and the per-criterion "Judge only" paragraphs draws return.
 - `prompts.py`: warnings about a prompt just written (unnamed or unlisted elements, style, colour and text words). They never block.
-- `draw.py`: cache lookup, `restore` (any earlier draw or edit, without drawing again), `imagegen.generate`, background removal and normalization (in that order; never a resize or a crop) as `output.json` asks, PNG text chunks (`input_hash`, `seed`, `normalized`, `bg_removed`).
+- `draw.py`: cache lookup, `restore` (any earlier draw or edit, without drawing again), `imagegen.generate`, background removal and normalization (in that order; never a resize or a crop) as `config.json` asks, PNG text chunks (`input_hash`, `seed`, `normalized`, `bg_removed`).
 - `store.py`: `<root>/.dejadrew/cache.sqlite` (`images`, `cutouts`, `draws`, `scores`, `spend` view). Style samples use a store in the style folder. `drawing(key)` is a cross-process lock, so a repeated call never pays twice.
 - `quality.py`: criteria per item kind, the deterministic `check_quality` gate (attempt rounds, `best_draw` by geometric mean), `get_status`, `get_history`.
 - `imagegen.py`: raw httpx call (`post`, shared with `background.py`) to OpenRouter chat-completions reading `message.images` and `usage.cost`. OpenAI image models require `quality`.

@@ -1,14 +1,14 @@
 """A style folder: the look shared by every image of a project.
 
     prompt.md           style paragraph sent with every request; names no subject
-    model.json          {"model", "quality", "max_reference_images", "reference_order"}
-    output.json         {"width", "height", "normalization", "no_text", "bg_removal",
-                         "weak_color", "strong_color"};
+    config.json         every setting, in one flat object:
+                        "model", "quality", "max_reference_images", "reference_order",
+                        "width", "height", "normalization", "no_text", "bg_removal",
+                        "weak_color", "strong_color",
+                        "scene_thresholds": {style, elements, technical, scene},
+                        "reference_thresholds": {style, elements, description, technical, scene},
+                        "scene_attempts", "reference_attempts";
                         a board or an item can override any of them (`project.styled`)
-    quality.json        {"scene_thresholds": {style, elements, technical, scene},
-                         "reference_thresholds": {style, elements, description,
-                                                  technical, scene},
-                         "scene_attempts", "reference_attempts"}
     reference.png       the style in general
 
 `load` parses and validates the folder strictly. `write` creates one,
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 
@@ -38,7 +38,7 @@ GROUPS = ("style", "background", "character", "sketch")
 # (characters and backgrounds) and the key art. Every scene depends on them,
 # so they take the stricter reference thresholds and the larger attempt limit.
 REFERENCE_KINDS = ("character", "background", "key_art")
-# The criteria each threshold set of quality.json names, in scoring order.
+# The criteria each threshold set of config.json names, in scoring order.
 # Elements use style, description and technical of the reference set; the key
 # art uses style, elements, technical and scene.
 THRESHOLD_SETS = {
@@ -46,46 +46,55 @@ THRESHOLD_SETS = {
     "reference_thresholds": ("style", "elements", "description", "technical", "scene"),
 }
 ATTEMPT_KEYS = ("scene_attempts", "reference_attempts")
-# quality.json keys of earlier versions, and what replaced them.
+# Keys of earlier versions, and what replaced them.
 _RENAMED = {
     "element_thresholds": "reference_thresholds",
     "attempts": "scene_attempts",
     "element_attempts": "reference_attempts",
 }
 
-DEFAULT_MODEL = {
+SWITCHES = ("normalization", "no_text", "bg_removal")
+# What `write` fills in for whatever is not given.
+DEFAULTS = {
     "model": "google/gemini-nano-banana-2.1",
     "quality": None,
     "max_reference_images": 8,
     "reference_order": list(GROUPS),
-}
-SWITCHES = ("normalization", "no_text", "bg_removal")
-DEFAULT_OUTPUT = {"normalization": False, "no_text": True, "bg_removal": False,
-                  "weak_color": "white", "strong_color": "magenta"}
-OUTPUT_KEYS = ("width", "height", *DEFAULT_OUTPUT)
-# Up to 0.3.4 these settings were in two files, under these names.
-_OLD_OUTPUT = {
-    "size.json": {"width": "width", "height": "height"},
-    "normalization.json": {"normalization": "enabled", "no_text": "no_text", "bg_removal": "transparent"},
-}
-DEFAULT_QUALITY = {
+    "normalization": False,
+    "no_text": True,
+    "bg_removal": False,
+    "weak_color": "white",
+    "strong_color": "magenta",
     "scene_thresholds": {"style": 80, "elements": 80, "technical": 70, "scene": 80},
     "reference_thresholds": {"style": 80, "elements": 89, "description": 89, "technical": 70, "scene": 89},
     "scene_attempts": 5,
     "reference_attempts": 15,
 }
+# Every key of config.json, in the order it is written. Each is a field of `Style`.
+CONFIG_KEYS = ("model", "quality", "max_reference_images", "reference_order", "width", "height", *SWITCHES,
+               "weak_color", "strong_color", *THRESHOLD_SETS, *ATTEMPT_KEYS)
+REQUIRED = ("model", "width", "height", *THRESHOLD_SETS)  # in the config of a style
+# Up to 0.3.5 the settings were in several files. The keys to take from each, under their names there;
+# None for a file whose keys are all settings.
+_OLD_FILES = {
+    "size.json": {"width": "width", "height": "height"},
+    "normalization.json": {"normalization": "enabled", "no_text": "no_text", "bg_removal": "transparent"},
+    "model.json": {key: key for key in ("model", "quality", "max_reference_images", "reference_order")},
+    "output.json": None,
+    "quality.json": None,
+}
 
 
 @dataclass(frozen=True)
 class Style:
-    """A parsed and validated style folder."""
+    """A parsed and validated style folder. Its settings are the keys of config.json."""
 
     path: Path
     prompt: str
     model: str
     quality: str | None
     max_reference_images: int
-    reference_order: tuple[str, ...]
+    reference_order: list[str]
     width: int
     height: int
     normalization: bool  # images are pulled toward the look measured from reference.png
@@ -99,8 +108,7 @@ class Style:
     reference_attempts: int
 
     def __post_init__(self) -> None:
-        if backdrop.key(self.weak_color) == backdrop.key(self.strong_color):
-            raise ValueError(f"weak_color and strong_color are both {self.strong_color}: output.json needs two that differ")
+        _check_together(self.model, self.quality, self.weak_color, self.strong_color)
 
     @property
     def reference(self) -> Path:
@@ -120,68 +128,135 @@ class Style:
         return self.reference_attempts if kind in REFERENCE_KINDS else self.scene_attempts
 
     def describe(self) -> dict:
-        """The parsed files, as JSON, for `get_style`."""
+        """The parsed style, as JSON, for `get_style`."""
         return {
             "path": str(self.path),
             "prompt": self.prompt,
-            "model": _read(self.path / "model.json"),
-            "output": {key: getattr(self, key) for key in OUTPUT_KEYS},
+            "config": {key: getattr(self, key) for key in CONFIG_KEYS},
             "monochrome": self.monochrome,
-            "quality": _read(self.path / "quality.json"),
             "reference": str(self.reference),
         }
 
+    def override(self, given: dict) -> Style:
+        """This style with the settings of `given`, as `merge` applies them. Raises ValueError when they do not fit."""
+        return replace(self, **merge({key: getattr(self, key) for key in CONFIG_KEYS}, given))
 
-def check_output(data, where: str | Path) -> dict:
-    """Validate output settings, all of them or only some. `where` names the file in errors."""
+
+def merge(base: dict, given: dict) -> dict:
+    """The settings of `base`, overridden by those of `given`. Threshold sets are merged criterion by criterion."""
+    out = {**base, **given}
+    for key in THRESHOLD_SETS:
+        if key in base and key in given:
+            out[key] = {**base[key], **given[key]}
+    return out
+
+
+def check_config(data, where: str | Path) -> dict:
+    """Validate settings, all of them or only some, and return them. `where` names the file in errors."""
     if not isinstance(data, dict):
         raise ValueError(f"{where} must be a JSON object")
-    unknown = sorted(set(data) - set(OUTPUT_KEYS))
+    old = [k for k in _RENAMED if k in data]
+    if old:
+        raise ValueError(f"{where} uses old keys: rename "
+                         + ", ".join(f"{k} to {_RENAMED[k]}" for k in old)
+                         + " (reference_thresholds also take elements and scene, for the key art)")
+    unknown = sorted(set(data) - set(CONFIG_KEYS))
     if unknown:
-        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} (it takes {', '.join(OUTPUT_KEYS)})")
-    for key, value in data.items():
-        if key in ("weak_color", "strong_color"):
-            if key == "weak_color" and value == backdrop.CHECKBOARD:
-                continue
-            try:
-                backdrop.rgb(value)
-            except ValueError as exc:
-                other = f", or {backdrop.CHECKBOARD}" if key == "weak_color" else ""
-                raise ValueError(f"{where} {key}: {exc}{other}") from exc
-        elif key in SWITCHES:
-            if not isinstance(value, bool):
-                raise ValueError(f"{where} {key} must be true or false")
-        elif isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError(f"{where} {key} must be a positive integer")
-    return data
+        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} (it takes {', '.join(CONFIG_KEYS)})")
+    return {key: _setting(key, value, where) for key, value in data.items()}
 
 
-def read_output(folder: Path) -> dict:
-    """The settings the output.json of `folder` has; empty when there is none.
+def _setting(key: str, value, where: str | Path):
+    """One validated setting, tidied."""
+    if key == "model":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{where} model must be the name of an image model")
+        return value.strip()
+    if key == "quality":
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str) or value.strip().lower() not in QUALITIES:
+            raise ValueError(f"{where} quality must be null or one of: {', '.join(QUALITIES)}")
+        return value.strip().lower()
+    if key == "reference_order":
+        if not isinstance(value, (list, tuple)) or sorted(map(str, value)) != sorted(GROUPS):
+            raise ValueError(f"{where} reference_order must list each of {', '.join(GROUPS)} once")
+        return list(value)
+    if key in ("weak_color", "strong_color"):
+        if key == "weak_color" and value == backdrop.CHECKBOARD:
+            return value
+        try:
+            backdrop.rgb(value)
+        except ValueError as exc:
+            other = f", or {backdrop.CHECKBOARD}" if key == "weak_color" else ""
+            raise ValueError(f"{where} {key}: {exc}{other}") from exc
+        return value
+    if key in SWITCHES:
+        if not isinstance(value, bool):
+            raise ValueError(f"{where} {key} must be true or false")
+        return value
+    if key in THRESHOLD_SETS:
+        allowed = THRESHOLD_SETS[key]
+        if not isinstance(value, dict):
+            raise ValueError(f"{where} {key} must be an object of thresholds for {', '.join(allowed)}")
+        extra = sorted(set(value) - set(allowed))
+        if extra:
+            raise ValueError(f"{where} {key} has unknown keys: {', '.join(extra)}")
+        for name, bar in value.items():
+            if bar is not None and (isinstance(bar, bool) or not isinstance(bar, int) or not 0 <= bar <= 100):
+                raise ValueError(f"{where} {key}.{name} must be an integer from 0 to 100, or null")
+        return dict(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{where} {key} must be a positive integer")
+    return value
 
-    Settings it lacks are taken from the files of earlier versions, if they are still
-    there; whatever else those hold is ignored.
+
+def _check_together(model: str, quality: str | None, weak_color: str, strong_color: str) -> None:
+    """Refuse settings that are valid one by one but not together."""
+    if quality is None and is_openai(model):
+        raise ValueError(f"config.json needs quality ({', '.join(QUALITIES)}) for {model}, an OpenAI image model")
+    if backdrop.key(weak_color) == backdrop.key(strong_color):
+        raise ValueError(f"weak_color and strong_color are both {strong_color}: config.json needs two that differ")
+
+
+def quality_rules(given: dict | None) -> dict:
+    """The `quality_rules` of a tool call as settings: thresholds and attempts only, without those that are None."""
+    given = {key: value for key, value in (given or {}).items() if value is not None}
+    allowed = (*THRESHOLD_SETS, *ATTEMPT_KEYS)
+    unknown = sorted(set(given) - set(allowed) - set(_RENAMED))
+    if unknown:
+        raise ValueError(f"quality_rules has unknown keys: {', '.join(unknown)} (it takes {', '.join(allowed)})")
+    return check_config(given, "quality_rules")
+
+
+def read_config(folder: Path) -> dict:
+    """The settings the config.json of `folder` has; empty when there is none.
+
+    Settings it lacks are taken from the files of earlier versions, if they are still there.
     """
     found = {}
-    for name, keys in _OLD_OUTPUT.items():
-        if (folder / name).is_file():
-            raw = _read(folder / name)
-            found.update(check_output({key: raw[old] for key, old in keys.items() if old in raw}, folder / name))
-    where = folder / "output.json"
-    if where.is_file():
-        found.update(check_output(_read(where), where))
-    return found
+    for name, keys in _OLD_FILES.items():
+        where = folder / name
+        if where.is_file():
+            raw = _read(where)
+            if keys is not None:
+                raw = {key: raw[old] for key, old in keys.items() if old in raw}
+            found = merge(found, check_config(raw, where))
+    where = folder / "config.json"
+    return merge(found, check_config(_read(where), where)) if where.is_file() else found
 
 
-def write_output(folder: Path, given: dict) -> None:
-    """Set the settings of `given` that are not None in the output.json of `folder`, keeping its others."""
-    given = {key: value for key, value in given.items() if value is not None}
+def write_config(folder: Path, given: dict) -> None:
+    """Set the settings of `given` in the config.json of `folder`, keeping its others."""
     if not given:
         return
-    where = folder / "output.json"
-    merged = {**read_output(folder), **check_output(given, where)}
-    _write(where, {key: merged[key] for key in OUTPUT_KEYS if key in merged})
-    for name in _OLD_OUTPUT:  # their settings are in output.json now
+    _write_config(folder, merge(read_config(folder), check_config(given, folder / "config.json")))
+
+
+def _write_config(folder: Path, config: dict) -> None:
+    text = json.dumps({key: config[key] for key in CONFIG_KEYS if key in config}, indent=2, ensure_ascii=False)
+    (folder / "config.json").write_text(text + "\n", encoding="utf-8")
+    for name in _OLD_FILES:  # their settings are in config.json now
         (folder / name).unlink(missing_ok=True)
 
 
@@ -214,36 +289,14 @@ def load(path: str | Path) -> Style:
     if not (folder / "reference.png").is_file():
         raise ValueError(f"{folder / 'reference.png'} is missing")
 
-    m = _read(folder / "model.json")
-    model = m.get("model")
-    if not isinstance(model, str) or not model.strip():
-        raise ValueError(f"{folder / 'model.json'} needs a model")
-    model = model.strip()
-    quality = _quality(folder / "model.json", m.get("quality"), model)
-    cap = m.get("max_reference_images", DEFAULT_MODEL["max_reference_images"])
-    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
-        raise ValueError(f"{folder / 'model.json'} max_reference_images must be a positive integer")
-    order = m.get("reference_order", DEFAULT_MODEL["reference_order"])
-    if not isinstance(order, list) or sorted(order) != sorted(GROUPS):
-        raise ValueError(f"{folder / 'model.json'} reference_order must list each of {', '.join(GROUPS)} once")
-
-    output = {**DEFAULT_OUTPUT, **read_output(folder)}
-    if "width" not in output or "height" not in output:
-        raise ValueError(f"{folder / 'output.json'} needs width and height")
-    scene_thresholds, reference_thresholds, scene_attempts, reference_attempts = _quality_rules(folder / "quality.json")
-    return Style(
-        path=folder,
-        prompt=prompt,
-        model=model,
-        quality=quality,
-        max_reference_images=cap,
-        reference_order=tuple(order),
-        **output,
-        scene_thresholds=scene_thresholds,
-        reference_thresholds=reference_thresholds,
-        scene_attempts=scene_attempts,
-        reference_attempts=reference_attempts,
-    )
+    config = read_config(folder)
+    missing = [key for key in REQUIRED if key not in config]
+    if missing:
+        raise ValueError(f"{folder / 'config.json'} needs {', '.join(missing)}")
+    config = {**DEFAULTS, **config}
+    for key, names in THRESHOLD_SETS.items():  # a criterion the style leaves out is not scored
+        config[key] = {name: config[key].get(name) for name in names}
+    return Style(path=folder, prompt=prompt, **config)
 
 
 def write(
@@ -254,16 +307,16 @@ def write(
     model: str,
     quality: str | None,
     reference_image: str | Path,
-    normalization: bool = DEFAULT_OUTPUT["normalization"],
-    no_text: bool = DEFAULT_OUTPUT["no_text"],
-    bg_removal: bool = DEFAULT_OUTPUT["bg_removal"],
-    weak_color: str = DEFAULT_OUTPUT["weak_color"],
-    strong_color: str = DEFAULT_OUTPUT["strong_color"],
-    quality_rules: dict | None = None,
+    normalization: bool = DEFAULTS["normalization"],
+    no_text: bool = DEFAULTS["no_text"],
+    bg_removal: bool = DEFAULTS["bg_removal"],
+    weak_color: str = DEFAULTS["weak_color"],
+    strong_color: str = DEFAULTS["strong_color"],
+    rules: dict | None = None,
 ) -> Style:
-    """Write a style folder (replacing its files) and return it validated.
+    """Write a style folder (replacing its files) and return it validated. `rules` are its `quality_rules`.
 
-    Raises ValueError, before anything is written, when `model` cannot draw `width`x`height`.
+    Raises ValueError, before anything is written, when a setting is wrong or `model` cannot draw `width`x`height`.
 
     With `bg_removal`, reference.png is `reference_image` without its background: a paid call,
     unless that image is a cut-out already or was cut out for this style before. It comes
@@ -273,23 +326,18 @@ def write(
     source = Path(reference_image).expanduser()
     if not source.is_file():
         raise FileNotFoundError(f"No reference image at {source}")
-    model = model.strip()
-    sizes.native(model, width, height)
+    config = merge(DEFAULTS, check_config({
+        "model": model, "quality": quality, "width": width, "height": height, "normalization": normalization,
+        "no_text": no_text, "bg_removal": bg_removal, "weak_color": weak_color, "strong_color": strong_color,
+        **quality_rules(rules)}, "create_style"))
+    sizes.native(config["model"], width, height)
+    _check_together(config["model"], config["quality"], weak_color, strong_color)
     if bg_removal:
         background.check_size(width, height)
     cut = _cut_out(source, folder) if bg_removal else None
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.md").write_text(prompt.strip() + "\n", encoding="utf-8")
-    _write(folder / "model.json", {**DEFAULT_MODEL, "model": model, "quality": quality})
-    _write(folder / "output.json", {"width": width, "height": height, "normalization": normalization,
-                                    "no_text": no_text, "bg_removal": bg_removal,
-                                    "weak_color": weak_color, "strong_color": strong_color})
-    rules = {**DEFAULT_QUALITY, **(quality_rules or {})}
-    for key in THRESHOLD_SETS:
-        given = rules.get(key)
-        if given is None or isinstance(given, dict):  # anything else is left for load() to report
-            rules[key] = {**DEFAULT_QUALITY[key], **(given or {})}
-    _write(folder / "quality.json", rules)
+    _write_config(folder, config)
     target = folder / "reference.png"
     if cut is not None:
         cut.save(target, "PNG")
@@ -326,54 +374,3 @@ def _read(path: Path) -> dict:
     if not isinstance(data, dict):
         raise ValueError(f"{path} must be a JSON object")
     return data
-
-
-def _write(path: Path, data) -> None:
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
-def _quality(where: Path, raw, model: str) -> str | None:
-    """Validate model.json `quality`; required for OpenAI models, else optional."""
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
-        if is_openai(model):
-            raise ValueError(f"{where} needs quality ({', '.join(QUALITIES)}) for an OpenAI image model")
-        return None
-    if not isinstance(raw, str) or raw.strip().lower() not in QUALITIES:
-        raise ValueError(f"{where} quality must be one of: {', '.join(QUALITIES)}")
-    return raw.strip().lower()
-
-
-def _quality_rules(where: Path) -> tuple[dict[str, int | None], dict[str, int | None], int, int]:
-    """Parse quality.json: scene_thresholds, reference_thresholds, scene_attempts, reference_attempts."""
-    data = _read(where)
-    old = [k for k in _RENAMED if k in data]
-    if old:
-        raise ValueError(f"{where} uses old keys: rename "
-                         + ", ".join(f"{k} to {_RENAMED[k]}" for k in old)
-                         + " (reference_thresholds also take elements and scene, for the key art)")
-    unknown = sorted(set(data) - set(THRESHOLD_SETS) - set(ATTEMPT_KEYS))
-    if unknown:
-        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} "
-                         f"(thresholds go in {' and '.join(THRESHOLD_SETS)})")
-    sets = []
-    for key, allowed in THRESHOLD_SETS.items():
-        raw = data.get(key)
-        if not isinstance(raw, dict):
-            raise ValueError(f"{where} needs {key}, an object of thresholds for {', '.join(allowed)}")
-        extra = sorted(set(raw) - set(allowed))
-        if extra:
-            raise ValueError(f"{where} {key} has unknown keys: {', '.join(extra)}")
-        thresholds: dict[str, int | None] = {}
-        for name in allowed:
-            value = raw.get(name)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100):
-                raise ValueError(f"{where} {key}.{name} must be an integer from 0 to 100, or null")
-            thresholds[name] = value
-        sets.append(thresholds)
-    counts = []
-    for key in ATTEMPT_KEYS:
-        value = data.get(key, DEFAULT_QUALITY[key])
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"{where} {key} must be a positive integer")
-        counts.append(value)
-    return sets[0], sets[1], counts[0], counts[1]

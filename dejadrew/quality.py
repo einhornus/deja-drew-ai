@@ -1,7 +1,8 @@
 """The deterministic quality gate, project status and draw history.
 
 The agent scores each image with the templates in the `quality` guide (rules/quality.md).
-This module only checks those scores against `style/quality.json`.
+This module only checks those scores against the thresholds in config.json (the style's, or
+those a board or an item overrides).
 
 Criteria per item kind, scored in the order style, elements, technical, scene,
 each against its threshold in the set named:
@@ -171,8 +172,8 @@ def check(project_path: str | Path, target: str, seed: int, scores: dict[str, Cr
     `best_draw` and `best_seed` (highest geometric mean of the round).
     """
     root = project.root(project_path)
-    style = styles.load(root / "style")
     it = project.item(root, target)
+    style = project.styled(root, styles.load(root / "style"), it.dir)
     wanted = criteria(root, style, it)
     clean: dict[str, dict] = {}
     for name, value in (scores or {}).items():
@@ -230,6 +231,10 @@ def _state(root: Path, style: styles.Style, it: project.Item, db: Store) -> str:
         last = db.last_draw(it.target)
         return "blocked" if last is not None and last["status"] == "blocked" else "missing"
     tags = project.read_tags(it.image)
+    try:
+        style = project.styled(root, style, it.dir)
+    except (ValueError, OSError):  # a broken config.json: nothing can be drawn or scored until it is fixed
+        return "stale"
     try:
         current = request.build(root, style, it).input_hash
     except (ValueError, OSError):

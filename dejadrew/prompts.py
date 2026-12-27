@@ -38,7 +38,7 @@ def warnings(root: Path, it: project.Item) -> list[str]:
         out.append(f"Style words: {found}. The style is attached to every request; leave it out of the prompt.")
     try:
         style = project.styled(root, styles.load(root / "style"), it.dir)
-    except (ValueError, OSError):  # a broken style or output.json is reported by the tools that need it
+    except (ValueError, OSError):  # a broken style or config.json is reported by the tools that need it
         return out
     if style.monochrome and (found := _found(_COLOUR, text)):
         out.append(f"Colour words: {found}. This style is monochrome: describe shape, light and dark, and texture.")

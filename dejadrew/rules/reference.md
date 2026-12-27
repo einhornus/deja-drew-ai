@@ -8,25 +8,31 @@ the `project` guide.
 ```
 my_project/
   style/                    the project's copy of the style
-  elements/<name>/          meta.json {"type": ...}, prompt.md, sketch.png?, output.json?, image.png
-  key_art/                  prompt.md, elements.json, sketch.png?, output.json?, image.png
-  boards/<board>/           output.json?
-    <scene>/                prompt.md, elements.json, sketch.png?, output.json?, image.png
+  elements/<name>/          meta.json {"type": ...}, prompt.md, sketch.png?, config.json?, image.png
+  key_art/                  prompt.md, elements.json, sketch.png?, config.json?, image.png
+  boards/<board>/           config.json?
+    <scene>/                prompt.md, elements.json, sketch.png?, config.json?, image.png
   .dejadrew/cache.sqlite    image cache, draw log, scores, spend
 ```
 
-## Output settings
+## Settings
 
-`style/output.json` holds them all: `width`, `height`, `normalization`, `no_text`,
-`bg_removal`, `weak_color`, `strong_color` (what they do: the `style-creation` guide). An `output.json?` above holds only
-the settings that differ there, for example `{"bg_removal": false}`. Each setting comes from
-the deepest file that has it: the item, then its board (for a scene), then the style.
+`style/config.json` holds them all (what they do: the `style-creation` guide). A `config.json?`
+above holds only the settings that differ there, for example `{"bg_removal": false}` or
+`{"scene_thresholds": {"technical": 60}}`. Any setting can be overridden. Each comes from the
+deepest file that has it: the item, then its board (for a scene), then the style. Thresholds
+are taken criterion by criterion, so that example changes `technical` only.
 
 `add_board` and `add_scene` write the settings you pass and keep the others; to drop an
-override, delete its line from the file. `get_style` shows the style's own values, and
-`preview_request` the size an item gets.
+override, delete its line from the file. They take every setting but `max_reference_images` and
+`reference_order`: write those by hand. A board or an item with another `model` often needs
+another size too, and an OpenAI model needs a `quality`. `get_style` shows the style's own
+values, and `preview_request` the model and size an item gets.
 
-A change of size or `no_text` changes the request, so the images it reaches become `stale`.
+Files named `model.json`, `output.json` or `quality.json` are from an older version. They still
+work, but `config.json` wins: put a change there.
+
+A change of `model`, `quality`, `reference_order`, size or `no_text` changes the request, so the images it reaches become `stale`.
 `normalization` and `bg_removal` run after the model, so a change of those makes nothing
 stale: apply it to an image already drawn with `restore_image`, for free (removing a
 background for the first time costs about $0.01). Doing that to an element
@@ -34,7 +40,8 @@ or the key art changes its image, so the scenes drawn from it do become `stale`.
 
 `weak_color` is what transparent references are sent on, so a change of it makes the images
 drawn from transparent references `stale`, and no others. `strong_color` is only for scoring: a
-change of it makes nothing stale.
+change of it makes nothing stale. Nor does a change of a threshold or an attempt limit: it counts
+from the next `check_quality`, and verdicts already given stay.
 
 ## Cache, rollback, history
 
@@ -54,7 +61,7 @@ change of it makes nothing stale.
 
 * `missing`: no image yet.
 * `blocked`: no image, and the last attempt was refused.
-* `stale`: its inputs changed since it was drawn: its prompt, sketch or size, an element
+* `stale`: its inputs changed since it was drawn: its prompt, sketch, model or size, an element
   image it uses, the key art (for a scene), or the style. Redraw it.
 * `unscored`: drawn but not checked with `check_quality`.
 * `rejected`: checked and not accepted (for example the best of a round that hit the
@@ -74,7 +81,7 @@ removals, and billed calls whose cost OpenRouter did not report.
 * **Another size** (for example 9:16 for vertical video): a new board with that size, or
   the size on single scenes; same prompts and elements. It must be a size the model can draw.
 * **"cannot draw WxH"**: nothing is resized, so the model must draw that size itself. Tell the
-  user, and agree on one of the sizes the error lists before you change `output.json`: the
+  user, and agree on one of the sizes the error lists before you change `config.json`: the
   images already drawn at the old size become `stale`.
 * **Restyle**: `create_project` with another style, then add the same elements and
   scenes and draw them.
@@ -82,7 +89,7 @@ removals, and billed calls whose cost OpenRouter did not report.
 * **Imported artwork**: `normalize` an image drawn elsewhere, so it gets the same
   background removal and normalization as the images drawn here.
 * **Sprites, icons, stickers**: `"bg_removal": true` and a size the model can draw
-  in `output.json`: the style's for a project of assets, a board's for a few. The images are saved with a
+  in `config.json`: the style's for a project of assets, a board's for a few. The images are saved with a
   transparent background; as references for other draws they are sent on
   `weak_color`. Draws show them to you on `weak_color` and on `strong_color`, and `view_image` does
   the same for any image file. A viewer that puts black behind a transparent file makes dark lines

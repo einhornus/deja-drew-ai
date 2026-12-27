@@ -156,7 +156,7 @@ def test_style_copy(tmp: Path) -> None:
     root = project.create(tmp / "copied", source)
     names = {p.name for p in (root / "style").iterdir()}
     check("a project's style has no references or samples", names == {
-        "prompt.md", "model.json", "output.json", "quality.json", "reference.png"}, names)
+        "prompt.md", "config.json", "reference.png"}, names)
 
 
 def strokes(width: int, shade: int) -> Image.Image:
@@ -176,11 +176,11 @@ def test_normalization(tmp: Path) -> None:
     source = styles.write(tmp / "lines", "Ink lines.", 1376, 768, "google/gemini-3-pro-image", None, thin,
                           normalization=True)
     root = project.create(tmp / "normalized", source.path)
-    file, reference = root / "style" / "output.json", root / "style" / "reference.png"
+    file, reference = root / "style" / "config.json", root / "style" / "reference.png"
     stored = json.loads(file.read_text())
-    check("output.json holds the size, switches and colours", stored == {
-        "width": 1376, "height": 768, "normalization": True, "no_text": True, "bg_removal": False,
-        "weak_color": "white", "strong_color": "magenta"}, stored)
+    check("config.json holds every setting", stored == {
+        **styles.DEFAULTS, "model": "google/gemini-3-pro-image", "width": 1376, "height": 768, "normalization": True}
+        and list(stored) == list(styles.CONFIG_KEYS), stored)
 
     def result() -> bytes:
         image = tmp / "import.png"
@@ -189,24 +189,42 @@ def test_normalization(tmp: Path) -> None:
         return image.read_bytes()
 
     before = result()
-    old, size = root / "style" / "normalization.json", root / "style" / "size.json"
-    size.write_text(json.dumps({"width": 1376, "height": 768}))
+    folder = root / "style"
+    part = lambda *keys: json.dumps({key: stored[key] for key in keys})
+    asks = ("scene_thresholds", "reference_thresholds", "scene_attempts", "reference_attempts")
+    (folder / "model.json").write_text(part("model", "quality", "max_reference_images", "reference_order"))
+    (folder / "quality.json").write_text(part(*asks))
+    (folder / "output.json").write_text(part("width", "height", "normalization", "no_text", "bg_removal"))
     file.unlink()
-    old.write_text(json.dumps({"enabled": True, "is_monochrome": False, "transparent": False, "no_text": False,
-                               "stroke_width": 9.0, "line_values": [0.9], "width_strength": 0.1}))
-    check("a style of an older version still works", result() == before
-          and styles.load(root / "style").describe()["output"] == {**stored, "no_text": False})
-    old.unlink(), size.unlink()
+    check("a style of 0.3.5 still works", result() == before and styles.load(folder).describe()["config"] == stored)
+    file.write_text('{"scene_attempts": 7, "scene_thresholds": {"style": 91}}')
+    found = styles.load(folder).describe()["config"]
+    check("a config.json next to its files wins, setting by setting", found == {
+        **stored, "scene_attempts": 7, "scene_thresholds": {**stored["scene_thresholds"], "style": 91}}, found)
+    (folder / "output.json").unlink()
+    (folder / "size.json").write_text(json.dumps({"width": 1376, "height": 768}))
+    (folder / "normalization.json").write_text(json.dumps({
+        "enabled": True, "is_monochrome": False, "transparent": False, "no_text": False,
+        "stroke_width": 9.0, "line_values": [0.9], "width_strength": 0.1}))
+    check("so does one of 0.3.4", result() == before and styles.load(folder).describe()["config"] == {**found, "no_text": False})
+    styles.write_config(folder, {"scene_attempts": 5})
+    check("writing a setting moves them all to config.json", {p.name for p in folder.iterdir()} == {
+        "prompt.md", "config.json", "reference.png"} and styles.load(folder).describe()["config"] == {
+        **found, "no_text": False, "scene_attempts": 5})
     for bad in ({**stored, "stroke_width": 9.0}, {**stored, "bg_removal": "yes"}, {**stored, "width": 0},
                 {**stored, "weak_color": "whitish"}, {**stored, "strong_color": "checkboard"},
                 {**stored, "weak_color": "#ff000080"}, {**stored, "weak_color": 5}, {**stored, "weak_color": "#F0F"},
-                {"normalization": True}):
+                {"normalization": True}, {**stored, "model": " "}, {**stored, "model": "openai/gpt-5.4-image-2"},
+                {**stored, "quality": "best"}, {**stored, "max_reference_images": 0}, {**stored, "reference_order": ["style"]},
+                {**stored, "scene_attempts": True}, {**stored, "attempts": 5}, {**stored, "scene_thresholds": None},
+                {**stored, "scene_thresholds": {"description": 80}}, {**stored, "reference_thresholds": {"style": 101}},
+                {k: v for k, v in stored.items() if k != "reference_thresholds"}):
         file.write_text(json.dumps(bad))
         try:
             styles.load(root / "style")
-            check(f"output.json refuses {bad}", False)
+            check(f"config.json refuses {bad}", False)
         except ValueError:
-            check(f"output.json refuses {bad}", True)
+            check(f"config.json refuses {bad}", True)
     file.write_text(json.dumps(stored))
     strokes(5, 20).save(reference)
     after = result()
@@ -388,7 +406,7 @@ def test_removal_then_normalization(tmp: Path) -> None:
     out = draw.normalize_file(root, imported)
     check("an imported cut-out is normalized without removing again", not on_dark.sent and out["normalized"]
           and out["cost"] == 0.0 and normalize.is_cut_out(Image.open(imported)), out)
-    (root / "elements" / "mill" / "output.json").write_text('{"bg_removal": false}')
+    (root / "elements" / "mill" / "config.json").write_text('{"bg_removal": false}')
     draw.draw(root, "elements/mill", 1)
     check("one item can keep its background", Image.open(mill).mode == "RGB"
           and project.read_tags(mill)["bg_removed"] == "0")
@@ -441,7 +459,7 @@ def test_backdrops(tmp: Path) -> None:
     result, _ = draw.draw(root, both[0].target, 1)
     check("a cached image drawn on another weak_color is not reused", not result["cached"] and got[1][5] == "teal")
 
-    (fox.dir / "output.json").write_text('{"weak_color": "teal", "strong_color": "lime"}')
+    (fox.dir / "config.json").write_text('{"weak_color": "teal", "strong_color": "lime"}')
     before = fox.image.read_bytes()
     result, seen = draw.view(root, fox.image)
     seen = Image.open(io.BytesIO(seen))
@@ -461,21 +479,20 @@ def test_backdrops(tmp: Path) -> None:
         check("the same colour twice is refused", "weak_color and strong_color" in str(exc), exc)
 
 
-def test_output_cascade(tmp: Path) -> None:
-    """Every output setting comes from the deepest output.json that has it."""
+def test_config_cascade(tmp: Path) -> None:
+    """Every setting comes from the deepest config.json that has it."""
     root = project.create(tmp / "cascade", "monochrome_sketch")
     style = styles.load(root / "style")
 
     def of(target) -> dict:
         found = project.styled(root, style, project.item(root, target).dir)
-        return {key: getattr(found, key) for key in styles.OUTPUT_KEYS}
+        return {key: getattr(found, key) for key in styles.CONFIG_KEYS}
 
-    base = {"width": 1376, "height": 768, "normalization": True, "no_text": True, "bg_removal": False,
-            "weak_color": "white", "strong_color": "magenta"}
+    base = style.describe()["config"]
     project.add_element(root, "fox", "character", FOX)
     project.add_board(root, "plain")
     project.add_scene(root, "plain", "s", "The Fox sits.", ["fox"])
-    check("no override, no output.json", of("boards/plain/s") == base and not list((root / "boards").rglob("output.json")))
+    check("no override, no config.json", of("boards/plain/s") == base and not list((root / "boards").rglob("config.json")))
     project.add_board(root, "tall", width=768, height=1376, normalization=False)
     project.add_scene(root, "tall", "a", "The Fox sits.", ["fox"])
     project.add_scene(root, "tall", "b", "The Fox under a sign that says MILL.", ["fox"], normalization=True, no_text=False)
@@ -485,13 +502,13 @@ def test_output_cascade(tmp: Path) -> None:
     project.add_scene(root, "tall", "b", "The Fox under a sign that says MILL.", ["fox"], bg_removal=True)
     check("writing a scene again keeps its other overrides", of("boards/tall/b")["no_text"] is False
           and of("boards/tall/b")["bg_removal"] is True)
-    (root / "elements" / "fox" / "output.json").write_text('{"bg_removal": true}')
+    (root / "elements" / "fox" / "config.json").write_text('{"bg_removal": true}')
     check("an element overrides the style", of("elements/fox") == {**base, "bg_removal": True})
     old = root / "boards" / "plain" / "size.json"
     old.write_text('{"width": 1024, "height": 1024}')
     check("a size.json of an older version still works", of("boards/plain/s") == {**base, "width": 1024, "height": 1024})
     project.add_board(root, "plain", no_text=False)
-    check("and moves to output.json on the next write", not old.exists()
+    check("and moves to config.json on the next write", not old.exists()
           and of("boards/plain/s") == {**base, "width": 1024, "height": 1024, "no_text": False})
 
     shades = iter((200, 180, 160))  # three different drawings: the same one is cut out only once
@@ -523,6 +540,69 @@ def test_output_cascade(tmp: Path) -> None:
         check("width without height is refused", False)
     except ValueError:
         check("width without height is refused", True)
+
+
+def test_config_overrides(tmp: Path) -> None:
+    """The model, the references and the gate can be overridden too, not only the output."""
+    root = project.create(tmp / "overrides", "monochrome_sketch")
+    style = styles.load(root / "style")
+    fox = project.add_element(root, "fox", "character", FOX)
+    Image.new("RGB", (1376, 768), "gray").save(fox.image)
+    add = lambda name, **config: project.add_scene(root, "b", name, "The Fox sits.", ["fox"], **config)
+    project.add_board(root, "b", quality_rules={"scene_thresholds": {"style": 95}, "scene_attempts": 2})
+    plain, loose = add("plain"), add("loose", quality_rules={"scene_thresholds": {"scene": None, "technical": 50}})
+    file = root / "boards" / "b" / "config.json"
+    check("only what is given is stored", json.loads(file.read_text()) == {
+        "scene_thresholds": {"style": 95}, "scene_attempts": 2}, file.read_text())
+    bars = lambda it: {name: c["threshold"] for name, c in quality.criteria(root, project.styled(root, style, it.dir), it).items()}
+    check("thresholds are overridden one by one", bars(plain) == {"style": 95, "elements": 80, "technical": 70, "scene": 80}
+          and bars(loose) == {"style": 95, "elements": 80, "technical": 50}, (bars(plain), bars(loose)))
+
+    calls = []
+    imagegen.generate = lambda *args: calls.append(args) or (png(len(calls)), 0.04)
+    result, _ = draw.draw(root, plain.target, 1)
+    check("a draw reports the overridden gate", result["attempt_limit"] == 2
+          and result["qc"]["criteria"]["style"]["threshold"] == 95, result)
+    out = quality.check(root, plain.target, 1, {"style": score(94, "minor")})
+    check("the gate uses the board's threshold", not out["accept"] and out["attempt_limit"] == 2 and "stop" not in out, out)
+    draw.draw(root, plain.target, 2)
+    check("and its attempt limit", quality.check(root, plain.target, 2, {"style": score(94, "minor")}).get("stop") is True)
+    draw.draw(root, loose.target, 1)
+    out = quality.check(root, loose.target, 1, {"style": score(96), "elements": score(96), "technical": score(60, "major")})
+    check("a criterion a scene sets to null is not asked for", out["accept"], out)
+
+    state = lambda it: {i["target"]: i["state"] for i in quality.status(root)["items"]}[it.target]
+    every = {"scene_thresholds": dict.fromkeys(("style", "elements", "technical", "scene"))}
+    unscored = add("unscored", quality_rules=every)
+    draw.draw(root, unscored.target, 1)
+    check("status uses the item's thresholds", (state(unscored), state(plain), state(loose)) == ("ok", "rejected", "ok"),
+          (state(unscored), state(plain), state(loose)))
+    project.add_board(root, "b", quality_rules={"reference_attempts": 4})
+    check("a change of the gate makes nothing stale, and keeps the other overrides", state(plain) == "rejected"
+          and bars(plain)["style"] == 95)
+
+    banana = "google/gemini-nano-banana-3"
+    ok, why = raises(lambda: add("other", model=banana), "cannot draw 1376x768", "1344x756")
+    check("a model that lacks the size is refused, and nothing written", ok and not (root / "boards/b/other").exists(), why)
+    other = add("other", model=banana, width=1344, height=756)
+    draw.draw(root, other.target, 1)
+    draw.draw(root, plain.target, 3)
+    check("one scene can use another model", [c[0] for c in calls[-2:]] == [banana, "google/gemini-3-pro-image"])
+    ok, why = raises(lambda: add("gpt", model="openai/gpt-5.4-image-2"), "needs quality")
+    check("an OpenAI model needs a quality there too", ok, why)
+    ok, why = raises(lambda: add("bad", quality_rules={"width": 5}), "quality_rules has unknown keys")
+    check("quality_rules takes only thresholds and attempts", ok, why)
+
+    before = request.build(root, style, plain)
+    (plain.dir / "config.json").write_text('{"reference_order": ["character", "style", "background", "sketch"]}')
+    after = request.build(root, style, plain)
+    check("an item can order its references", [t for t, _ in after.images] == [t for t, _ in reversed(before.images)]
+          and state(plain) == "stale", after.images)
+    (plain.dir / "config.json").write_text('{"max_reference_images": 1}')
+    ok, why = raises(lambda: request.build(root, style, plain), "config.json allows 1")
+    check("and cap them", ok, why)
+    (plain.dir / "config.json").write_text('{"nonsense": 1}')
+    check("a broken config.json does not break the status of the others", (state(plain), state(loose)) == ("stale", "ok"))
 
 
 def test_warnings(root: Path) -> None:
@@ -578,7 +658,7 @@ def test_drawing(root: Path) -> None:
     out = quality.check(root, fox.target, 2, {"description": score(88, "minor")})
     check("a failed check says what to do next", "edit" in out["next"], out)
     draw.draw(root, fox.target, 3)
-    file = root / "style" / "quality.json"
+    file = root / "style" / "config.json"
     rules = json.loads(file.read_text())
     file.write_text(json.dumps({**rules, "reference_attempts": 3}))
     out = quality.check(root, fox.target, 3, {"technical": score(10, "critical")})
@@ -608,7 +688,7 @@ def test_old_database(tmp: Path) -> None:
                             " input_hash TEXT, scores TEXT, accepted INTEGER, time REAL);")
         db.db.execute("INSERT INTO scores (target, seed, input_hash, scores, accepted, time) VALUES (?, 1, ?, ?, 0, 0)",
                       ("elements/fox", db.drawn("elements/fox", 1)["input_hash"], '{"style": {"score": 60}}'))
-    file = root / "style" / "quality.json"
+    file = root / "style" / "config.json"
     file.write_text(json.dumps({**json.loads(file.read_text()), "reference_attempts": 2}))
     draw.draw(root, "elements/fox", 2)
     out = quality.check(root, "elements/fox", 2, {"style": score(10, "critical")})
@@ -657,7 +737,7 @@ def test_sizes(tmp: Path) -> None:
     check("MODELS.md has no other size", documented == {s for m in sizes._MODELS for s in sizes.of(m)},
           documented - {s for m in sizes._MODELS for s in sizes.of(m)})
     guide = guides.read("style-creation")
-    default = styles.DEFAULT_MODEL["model"]
+    default = styles.DEFAULTS["model"]
     pixels = lambda text: {tuple(map(int, s.split("x"))) for s in re.findall(r"\b\d{3,5}x\d{3,5}\b", text)}
     main, other = guide.split("## When the size you want is not supported")
     other = other.split("\n## ")[0]
@@ -707,11 +787,11 @@ def test_sizes(tmp: Path) -> None:
     check("and saves the pixels the model drew", Image.open(fox.image).convert("RGB").tobytes() == drawn.tobytes()
           and "size_note" not in result, result)
     ok, why = raises(lambda: project.add_board(root, "b", width=1080, height=1920), "cannot draw 1080x1920", "756x1344")
-    check("a board refuses a size the model lacks", ok and not (root / "boards" / "b" / "output.json").exists(), why)
-    (fox.dir / "output.json").write_text('{"width": 1280, "height": 720}')
-    ok, why = raises(lambda: draw.draw(root, fox.target, 2), "cannot draw 1280x720", "output.json")
+    check("a board refuses a size the model lacks", ok and not (root / "boards" / "b" / "config.json").exists(), why)
+    (fox.dir / "config.json").write_text('{"width": 1280, "height": 720}')
+    ok, why = raises(lambda: draw.draw(root, fox.target, 2), "cannot draw 1280x720", "config.json")
     check("a draw at a size of an older project is refused before paying", ok and len(got) == 1, why)
-    (fox.dir / "output.json").write_text('{"width": 1344, "height": 756}')
+    (fox.dir / "config.json").write_text('{"width": 1344, "height": 756}')
     result, _ = draw.draw(root, fox.target, 3)
     check("another size than asked is kept as drawn, and said", Image.open(fox.image).size == (2720, 1530)
           and "2720x1530" in result.get("size_note", ""), result)
@@ -737,7 +817,8 @@ def main() -> None:
         test_bg_removal(tmp)
         test_removal_then_normalization(tmp)
         test_backdrops(tmp)
-        test_output_cascade(tmp)
+        test_config_cascade(tmp)
+        test_config_overrides(tmp)
         test_sizes(tmp)
     print(f"\n{len(failed)} failed" if failed else "\nall passed")
     sys.exit(bool(failed))

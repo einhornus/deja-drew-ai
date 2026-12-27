@@ -87,15 +87,14 @@ disk. Your agent looks at the images to score them, so its own provider sees the
 
 ## Concepts
 
-* **Style**: a folder (`prompt.md`, `model.json`, `output.json`, `quality.json`,
-  `reference.png`) describing a look in general. Reusable across projects.
+* **Style**: a folder (`prompt.md`, `config.json`, `reference.png`) describing a look in general. Reusable across projects.
 * **Project**: a folder holding a copy of the style and everything drawn in it:
   * **elements**: things that recur and must look the same each time, either a `character`
     or a `background`, each with a reference image;
   * optional **key art**: one picture of the main elements together that fixes this
     project's look; drawn after the elements, it becomes the style reference of every scene;
   * **boards** of **scenes**: a scene is one final image, with a prompt, the elements in it,
-    an optional sketch and an optional size.
+    an optional sketch and optional settings of its own.
 * Every draw takes a seed. Results are cached in `<project>/.dejadrew/cache.sqlite` by the
   exact request and seed, and `restore_image` brings any earlier draw or edit back for free.
 * `get_status` tells which images are missing, stale (their inputs changed), unscored,
@@ -106,25 +105,34 @@ A project on disk:
 ```
 my_project/
   style/                    the project's copy of the style
-  elements/<name>/          meta.json, prompt.md, sketch.png?, image.png
-  key_art/                  prompt.md, elements.json, sketch.png?, image.png
-  boards/<board>/<scene>/   prompt.md, elements.json, sketch.png?, image.png
+  elements/<name>/          meta.json, prompt.md, config.json?, sketch.png?, image.png
+  key_art/                  prompt.md, elements.json, config.json?, sketch.png?, image.png
+  boards/<board>/           config.json?
+    <scene>/                prompt.md, elements.json, config.json?, sketch.png?, image.png
   .dejadrew/cache.sqlite    image cache, draw log, scores, spend
 ```
 
-`output.json` sets how images come out:
+`config.json` holds every setting:
 
 | Setting | Effect |
 |---|---|
+| `model`, `quality` | the image model, and its quality level (OpenAI models only, else `null`) |
+| `max_reference_images`, `reference_order` | how many images a request may attach, and in what order |
 | `width`, `height` | the exact size of the image: one the model can draw (see [MODELS.md](MODELS.md)), because nothing is ever resized or cropped; another size is an error |
 | `normalization` | pull stroke width and tones toward the style's `reference.png` |
 | `no_text` | forbid text in the image |
 | `bg_removal` | make the background transparent, for sprites, icons and stickers, with a model that costs about $0.01 per image; runs before normalization |
 | `weak_color` | what a transparent image is sent on as a reference, and the first panel it is scored from: a colour or `checkboard`; default `white` |
 | `strong_color` | the second panel it is scored from, where cut-out mistakes show: a colour the subject does not have; default `magenta` |
+| `scene_thresholds`, `reference_thresholds` | the score each criterion needs, for scenes and for elements and key art; `null` skips a criterion |
+| `scene_attempts`, `reference_attempts` | how many attempts before the best one is taken |
 
-The style's file sets the defaults. A board, a scene, an element or the key art can have its own
-`output.json` with only the settings it changes; the deepest one wins, setting by setting.
+The style's file sets them all. A board, a scene, an element or the key art can have its own
+`config.json` with only the settings it changes, whichever they are; the deepest one wins, setting
+by setting (thresholds criterion by criterion), and the rest stay as they are.
+
+Up to 0.3.5 these settings were in `model.json`, `output.json` and `quality.json`. Styles and
+projects that still have those files work: what `config.json` lacks is read from them.
 
 ## Styles
 

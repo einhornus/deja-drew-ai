@@ -4,7 +4,7 @@ The agent writes only the content (`prompt.md`, and an edit instruction).
 Everything else is fixed here, so the same inputs always give the same
 request and the same cache key.
 
-Images, in the style's `reference_order` (an edit's current image first):
+Images, in the `reference_order` of config.json (an edit's current image first):
     style       for a scene, key_art/image.png once drawn; for anything
                 else, and a scene of a project without key art,
                 style/reference.png
@@ -216,7 +216,7 @@ def _request(
     if len(images) > style.max_reference_images:
         listed = "; ".join(f"{n}. {title}" for n, (title, _) in enumerate(images, 1))
         raise ValueError(
-            f"This request attaches {len(images)} images and style/model.json allows "
+            f"This request attaches {len(images)} images and config.json allows "
             f"{style.max_reference_images}. Drop {len(images) - style.max_reference_images}: remove "
             f"elements from elements.json or the sketch, or raise max_reference_images. Attached: {listed}"
         )

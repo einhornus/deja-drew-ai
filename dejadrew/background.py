@@ -1,4 +1,4 @@
-"""Background removal: the step behind `"bg_removal": true` in a style's output.json.
+"""Background removal: the step behind `"bg_removal": true` in a style's config.json.
 
 `draw.py` calls `remove` first, on the image as the model drew it, before
 normalization; `style.write` calls it on the reference. The work is done by Recraft's
@@ -30,7 +30,7 @@ def check_size(width: int, height: int) -> None:
     if min(width, height) < MIN_SIDE or width * height > MAX_PIXELS:
         raise ValueError(f"The background of a {width}x{height} image cannot be removed: {MODEL} takes sides of at least "
                          f"{MIN_SIDE} px and at most {MAX_PIXELS / 1e6:.1f} megapixels, and DejaDrew never resizes an "
-                         "image. Use another size, or set bg_removal to false in output.json.")
+                         "image. Use another size, or set bg_removal to false in config.json.")
 
 
 def remove(img: Image.Image, db: Store) -> tuple[Image.Image, float | None]:

@@ -1,8 +1,8 @@
 """Draw or edit one item, through the cache, then save its normalized PNG.
 
 The cache keeps the raw model bytes. Every image.png is made from them in this order: its
-background is removed (when output.json asks for it), then it is
-normalized to the look measured from reference.png (when output.json asks for it). PNG text
+background is removed (when config.json asks for it), then it is
+normalized to the look measured from reference.png (when config.json asks for it). PNG text
 chunks record `input_hash`, `seed`, `normalized` and `bg_removed`, so no step runs twice.
 Nothing is ever enlarged, shrunk or cropped: an image has the size the model drew.
 An image with a transparent background is returned as an opaque picture (`backdrop.sheet`).
@@ -161,7 +161,7 @@ def save(db: Store, raw: bytes, path: Path, style: styles.Style, tags: dict) -> 
     data = _write(img, path, {**tags, **done})
     notes = {}
     if img.size != (style.width, style.height):
-        notes["size_note"] = (f"This image is {img.width}x{img.height}, not the {style.width}x{style.height} of output.json: "
+        notes["size_note"] = (f"This image is {img.width}x{img.height}, not the {style.width}x{style.height} of config.json: "
                               "it is kept as the model drew it, never resized. Tell the user.")
     if img.mode != "RGBA":
         return data, cost, notes
@@ -188,7 +188,7 @@ def view(project_path: str | Path, image_path: str | Path) -> tuple[dict, bytes]
 
 
 def normalize_file(project_path: str | Path, image_path: str | Path) -> dict:
-    """Post-process an image the server did not draw, in place, as the output.json settings ask.
+    """Post-process an image the server did not draw, in place, as the config.json settings ask.
 
     An image in the folder of a scene, an element or the key art gets the settings of that item,
     any other image those of the style. The size is left alone.
@@ -201,7 +201,7 @@ def normalize_file(project_path: str | Path, image_path: str | Path) -> dict:
     tags = project.read_tags(path)
     if not style.normalization and not style.bg_removal:
         return {"status": "ok", "path": str(path), "normalized": False, "bg_removed": False,
-                "message": "normalization and bg_removal are both off for this image in output.json"}
+                "message": "normalization and bg_removal are both off for this image in config.json"}
     todo = {"normalized": style.normalization and tags.get("normalized") != "1",
             "bg_removed": style.bg_removal and tags.get("bg_removed") != "1"}
     if not any(todo.values()):
@@ -231,12 +231,12 @@ def _look(style: styles.Style) -> normalize.DrawingStyle | None:
         return normalize.measure(style.reference)
     except ValueError as exc:
         raise ValueError(f"{exc}. Use another reference image, or set normalization to false in "
-                         "output.json") from exc
+                         "config.json") from exc
 
 
 def _post(db: Store, img: Image.Image, style: styles.Style,
           normalized: bool = False) -> tuple[Image.Image, dict[str, str], float | None]:
-    """Remove the background, then normalize, each as output.json asks. The size never changes.
+    """Remove the background, then normalize, each as config.json asks. The size never changes.
 
     An RGBA `img` is a cut-out already, so its background is not removed again. An image already
     `normalized` is not normalized again. Returns the image, the PNG tags that say which steps ran, and the cost of the removal.

@@ -1,6 +1,6 @@
 """The sizes each image model can draw.
 
-DejaDrew never rescales or crops an image, so the `width` and `height` of output.json must be
+DejaDrew never rescales or crops an image, so the `width` and `height` of config.json must be
 a size the model draws by itself: anything else is refused before the model is paid. OpenRouter
 does not publish these sizes, so they are kept here; `MODELS.md` shows them with their prices.
 """
@@ -107,4 +107,4 @@ def native(model: str, width: int, height: int) -> Native:
     rest = ", ".join(f"{w}x{h}" for w, h in sorted(known, key=lambda s: (s[0] * s[1], s)))
     raise ValueError(f"{model} cannot draw {width}x{height}, and DejaDrew never resizes or crops an image. The nearest "
                      f"size it can draw is {near[0][0]}x{near[0][1]}. Tell the user, and set width and height in "
-                     f"output.json (the style's, or the board's or item's when it has its own) to one of its sizes: {rest}.")
+                     f"config.json (the style's, or the board's or item's when it has its own) to one of its sizes: {rest}.")

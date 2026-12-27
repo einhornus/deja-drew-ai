@@ -6,17 +6,19 @@ projects can use it: `create_project` copies it, without `references/` and `samp
 ```
 my_style/
   prompt.md            style paragraph sent with every request
-  model.json           {"model", "quality", "max_reference_images", "reference_order"}
-  output.json          {"width", "height", "normalization", "no_text", "bg_removal",
-                        "weak_color", "strong_color"}
-  quality.json         {"scene_thresholds": {...}, "reference_thresholds": {...}, "scene_attempts", "reference_attempts"}
+  config.json          every setting:
+                       "model", "quality", "max_reference_images", "reference_order",
+                       "width", "height", "normalization", "no_text", "bg_removal",
+                       "weak_color", "strong_color",
+                       "scene_thresholds": {...}, "reference_thresholds": {...},
+                       "scene_attempts", "reference_attempts"
   reference.png        one image that shows the style
   references/          candidate images found for the style; the tools do not read it
   samples/             test images from draw_style_sample, saved versions and the log
 ```
 
-`create_style` writes it all and validates it. Edit the JSON files by hand afterwards if
-needed; `get_style` checks them.
+`create_style` writes it all and validates it. Edit `config.json` by hand afterwards if
+needed; `get_style` checks it.
 
 `list_styles` shows the ready-made styles. `create_project` takes one by name, so check
 there first.
@@ -167,7 +169,7 @@ before the samples, and ask the user when the change costs clearly more or repla
 
 ## The improvement loop
 
-Before the first iteration, save the current version: copy `prompt.md`, the JSON files,
+Before the first iteration, save the current version: copy `prompt.md`, `config.json`,
 `reference.png` and the current samples to `samples/v1/`. A sample drawn again with the same
 subject and seed replaces its file, so without the copy there is nothing to compare with.
 
@@ -194,9 +196,9 @@ At each iteration:
      original, not from an earlier redraw, because the model's habits add up;
    * the **style paragraph**: sharpen, reorder or shorten it. Describe what the hand and the tool
      do; "looks human" or "not AI" says nothing the model can draw;
-   * whether **normalization** is on (in `output.json`);
+   * whether **normalization** is on;
    * the **model** or its `quality`;
-   * the **size** (in `output.json`).
+   * the **size**.
 3. **Redraw the images** with the same subjects and seeds. To save drawings, try a change on the
    two or three scenes that show the issue most, then draw the rest only if it helped.
 4. **Estimate whether the new images are better.** Compare each with the same scene in the last
@@ -234,21 +236,20 @@ border") when the model tends to add it.
 ## Settings
 
 `create_style` replaces every file of the style and fills what you leave out with defaults. To
-change one setting later, edit its file.
+change one setting later, edit `config.json`. These are the settings of a whole project: a board, a
+scene, an element or the key art can override any of them in a `config.json` of its own.
 
-**Model** (`model.json`)
+**Model**
 
 * `model`: an OpenRouter image model. Use `google/gemini-nano-banana-2.1` by default. Take
   another only when the user asks for it, when this one lacks the size you need (see "When the
   size you want is not supported"), or when the improvement loop shows that it cannot draw the style. OpenAI models need `quality` (`low`, `medium`, `high`, `auto`); use
   `null` for others.
-* `model.json` also holds `max_reference_images` (default 8: the total images one
-  request may attach) and `reference_order` (default style, background, character,
-  sketch). Some models weigh the first or the last image more; change the order per
+* `max_reference_images` (default 8: the total images one request may attach) and `reference_order` (default style, background, character,
+  sketch) are only in the file, not in `create_style`. Some models weigh the first or the last image more; change the order per
   model if results show it.
 
-**Output** (`output.json`), passed to `create_style` under the same names. These are the
-defaults of a project: a board, a scene, an element or the key art can override any of them.
+**Output**, passed to `create_style` under the same names.
 How to choose them is in "Choosing the output settings" above.
 
 * `width`, `height`: the size of every image. It must be a size the model draws by itself,
@@ -262,7 +263,7 @@ How to choose them is in "Choosing the output settings" above.
 * `bg_removal` (default false) makes the background of every image transparent, key art and
   places included. A model keeps the main subject and clears the rest, for about
   $0.01 more per image. It is the first step after drawing; normalization then works on the
-  subject alone. A single board or item can turn it on or off in its own `output.json`. Have
+  subject alone. A single board or item can turn it on or off in its own `config.json`. Have
   the style paragraph ask for one subject on a plain flat background with no cast shadow, in
   a colour the subject does not have. Check the edges in the samples: each is shown on
   `weak_color` and on `strong_color`. To turn it on for an existing style, call `create_style`

@@ -1,7 +1,7 @@
 """What is put behind a transparent image before a model sees it.
 
 Clients and vision models disagree on what is behind a transparent pixel (white, black, or the
-colour stored in it), so none is ever sent one. Two settings of output.json choose the backdrop:
+colour stored in it), so none is ever sent one. Two settings of config.json choose the backdrop:
 
     weak_color    behind references sent to the image model, and the first panel of `sheet`:
                   a colour, or "checkboard" for a pattern of white and light gray squares

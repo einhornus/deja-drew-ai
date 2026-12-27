@@ -59,12 +59,13 @@ server, cli
 ```
 my_style/
   prompt.md            style paragraph; names no subject
-  model.json           {"model", "quality", "max_reference_images", "reference_order"}
-  output.json          {"width", "height", "normalization", "no_text", "bg_removal",
-                        "weak_color", "strong_color"}
-  quality.json         {"scene_thresholds": {style, elements, technical, scene},
-                        "reference_thresholds": {style, elements, description, technical, scene},
-                        "scene_attempts", "reference_attempts"}
+  config.json          every setting, in one flat object:
+                       "model", "quality", "max_reference_images", "reference_order",
+                       "width", "height", "normalization", "no_text", "bg_removal",
+                       "weak_color", "strong_color",
+                       "scene_thresholds": {style, elements, technical, scene},
+                       "reference_thresholds": {style, elements, description, technical, scene},
+                       "scene_attempts", "reference_attempts"
   reference.png        the style in general
   references/          candidate reference images; not read by the code
   samples/             draw_style_sample output, plus versions and a log kept by the agent
@@ -81,19 +82,21 @@ attempts, 15 reference attempts,
 model `google/gemini-nano-banana-2.1`. OpenAI image models must have a `quality`.
 
 `Style.monochrome` is not a setting: it is read from `reference.png` when first used
-(`normalize.is_monochrome`). Up to 0.3.4 the settings of `output.json` were in `size.json` and
-`normalization.json`. `style.read_output` still takes from those files what `output.json`
-lacks, and `write_output` moves them over.
+(`normalize.is_monochrome`).
+
+Up to 0.3.5 the settings were in `model.json`, `output.json` and `quality.json`, and up to 0.3.4
+those of `output.json` in `size.json` and `normalization.json`. `style.read_config` still takes
+from those files what `config.json` lacks, and `write_config` moves them over.
 
 ### Project folder
 
 ```
 my_project/
   style/                       copy of the style (without references/, samples/ and .dejadrew/)
-  elements/<name>/             meta.json {"type": "character"|"background"}, prompt.md, sketch.png?, image.png
-  key_art/                     optional: prompt.md, elements.json, sketch.png?, image.png
-  boards/<board>/output.json   optional overrides for its scenes
-  boards/<board>/<scene>/      prompt.md, elements.json, output.json?, sketch.png?, image.png
+  elements/<name>/             meta.json {"type": "character"|"background"}, prompt.md, config.json?, sketch.png?, image.png
+  key_art/                     optional: prompt.md, elements.json, config.json?, sketch.png?, image.png
+  boards/<board>/config.json   optional overrides for its scenes
+  boards/<board>/<scene>/      prompt.md, elements.json, config.json?, sketch.png?, image.png
   .dejadrew/cache.sqlite       image cache, draw log, scores
 ```
 
@@ -101,10 +104,13 @@ my_project/
 * A **target** is an item's path relative to the project: `key_art`, `elements/<name>`
   or `boards/<board>/<scene>`. `project.item` turns a target into an `Item`
   (target, kind, folder), where kind is `key_art`, `character`, `background` or `scene`.
-* **Output settings**: an item folder or a board folder can have an `output.json` with some
-  of the style's settings. `project.styled` returns the style with each setting taken from
-  the deepest file that has it: item, then board (for a scene), then style. `request.build`,
-  `draw.py` and `prompts.py` work with that style, so nothing else knows about overrides.
+* **Overrides**: an item folder or a board folder can have a `config.json` with any of the
+  style's settings. `project.styled` returns the style with each setting taken from the deepest
+  file that has it: item, then board (for a scene), then style. `style.merge` is the rule:
+  thresholds merge criterion by criterion, any other value replaces the one above it.
+  `request.build`, `draw.py`, `quality.py` and `prompts.py` work with that style, so nothing
+  else knows about overrides. Settings that must fit together (a colour pair, an OpenAI model
+  and its `quality`) are checked on the merged style, the size and model in `sizes.native`.
 * Every `image.png` written by the server carries PNG text chunks: `input_hash`, `seed`
   `normalized` and `bg_removed` (`1` or `0`).
 
@@ -315,7 +321,8 @@ never sees how to repair it.
 
 ## Quality gate (`quality.py`)
 
-The agent scores; the server only compares the scores with `style/quality.json`.
+The agent scores; the server only compares the scores with the thresholds in
+`config.json`: the style's, or those the board or the item overrides.
 
 Criteria per kind, in scoring order. Scenes take their thresholds from
 `scene_thresholds`; the reference items (elements and key art), which every scene is
@@ -354,7 +361,7 @@ Every item gets one state, checked in this order:
 |---|---|
 | `missing` | no `image.png` |
 | `blocked` | no `image.png`, and the last draw was refused |
-| `stale` | the `input_hash` tag differs from the hash of the request built now (prompt, sketch, size, key art, an element image or the style changed), or the request cannot be built |
+| `stale` | the `input_hash` tag differs from the hash of the request built now (prompt, sketch, model, size, key art, an element image or the style changed), or the request cannot be built |
 | `ok` | no criteria apply (every threshold is null) |
 | `unscored` | no scores for this seed and input hash |
 | `rejected` | scored and not accepted |
@@ -376,8 +383,8 @@ moderation refusal is not an error: it is a normal result with `status: blocked`
 * Tool docstrings and `description=` strings in `server.py` are what the agent reads. Keep
   them in sync with `rules/*.md`.
 * Text in `request.py` is part of every hash (see above).
-* The style and project formats are validated strictly. If you add a key, teach
-  `style.load` and `style.write` and update `rules/style-creation.md`.
+* The style and project formats are validated strictly. If you add a setting, add it
+  to `Style`, `CONFIG_KEYS`, `DEFAULTS` and `_setting` in `style.py`; the overrides then work by themselves. Update `rules/style-creation.md`.
 * Run `tests/test_offline/test.py` after every change. It also fails when the request text
   changed. After changing the guides or tool descriptions, compare `tests/test_rules` before
   and after: it runs Claude Code and measures which guides it reads, the faults in its

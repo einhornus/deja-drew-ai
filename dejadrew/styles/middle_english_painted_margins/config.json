@@ -1,0 +1,33 @@
+{
+  "model": "google/gemini-nano-banana-3",
+  "quality": null,
+  "max_reference_images": 8,
+  "reference_order": [
+    "style",
+    "background",
+    "character",
+    "sketch"
+  ],
+  "width": 1248,
+  "height": 832,
+  "normalization": false,
+  "no_text": true,
+  "bg_removal": false,
+  "weak_color": "white",
+  "strong_color": "magenta",
+  "scene_thresholds": {
+    "style": 80,
+    "elements": 80,
+    "technical": 70,
+    "scene": 80
+  },
+  "reference_thresholds": {
+    "style": 80,
+    "elements": 90,
+    "description": 90,
+    "technical": 70,
+    "scene": 90
+  },
+  "scene_attempts": 5,
+  "reference_attempts": 15
+}

@@ -97,13 +97,13 @@ light and dark, and texture only.
 Never ask for text in an image: no titles, captions, speech bubbles, signs or labels.
 Image models draw text badly, and the request forbids it anyway. Add text afterwards.
 
-The exception is an image whose `output.json` settings have `"no_text": false` (from the
+The exception is an image whose `config.json` settings have `"no_text": false` (from the
 style, or overridden for its board or itself): the request then does not
 forbid text, and a prompt may ask for short text, quoted exactly as it should read.
 
 ## Background removal
 
-When the `output.json` settings of an image have `"bg_removal": true`, its background is
+When the `config.json` settings of an image have `"bg_removal": true`, its background is
 made transparent after it is drawn. Only the main subject stays: lettering, scenery and
 loose small things around it may be cleared too. Describe the subject only: no setting, ground,
 sky or cast shadow, and keep the whole subject inside the frame.

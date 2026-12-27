@@ -39,9 +39,8 @@ A summary of what goes wrong most often. The guides hold the full rules.
 
 ## Abstractions
 
-* **Style**: a folder (`prompt.md`, `model.json`, `output.json`,
-  `quality.json`, `reference.png`) that describes a look in general. Reusable. See
-  the `style-creation` guide.
+* **Style**: a folder (`prompt.md`, `config.json`, `reference.png`) that describes a look in
+  general. Reusable. See the `style-creation` guide.
 * **Project**: a folder. `create_project` copies the style into `<project>/style`; that
   copy is what the project uses from then on. Every tool takes the project path first;
   the server keeps no session state.
@@ -58,7 +57,7 @@ A summary of what goes wrong most often. The guides hold the full rules.
   variants: a prop is a `character` element or is described in a scene prompt or sketch;
   a variant (winter outfit, older version) is a separate element (`fox`, `fox_winter`).
 * **Scene**: one final image: a prompt, the elements visible in it, an optional sketch,
-  an optional size.
+  optional settings of its own.
 * **Board**: a named folder that groups scenes. It holds no order and no story: you keep
   that context.
 
@@ -71,12 +70,14 @@ sketch at any time.
 Names are slugs (`[a-z0-9_-]+`). A **target** is an item's path relative to the project:
 `key_art`, `elements/fox`, `boards/board1/scene1`.
 
-**Output settings** (`width`, `height`, `normalization`, `no_text`, `bg_removal`,
-`weak_color`, `strong_color`) are in
-`style/output.json`. A board, a scene, an element or the key art can have its own
-`output.json` with only the settings it changes. Each setting comes from the deepest file
-that has it: the item, then its board, then the style. `add_board` and `add_scene` write
-theirs; for an element or the key art, write the file by hand.
+**Settings** are all in `style/config.json`: the model (`model`, `quality`,
+`max_reference_images`, `reference_order`), the output (`width`, `height`, `normalization`,
+`no_text`, `bg_removal`, `weak_color`, `strong_color`) and the quality gate
+(`scene_thresholds`, `reference_thresholds`, `scene_attempts`, `reference_attempts`). A
+board, a scene, an element or the key art can override any of them in its own
+`config.json`, which holds only the settings it changes. Each setting comes from the
+deepest file that has it: the item, then its board, then the style. `add_board` and
+`add_scene` write theirs; for an element or the key art, write the file by hand.
 
 ## Order of work
 
@@ -107,9 +108,10 @@ theirs; for an element or the key art, write the file by hand.
      free, drawn or edited. If `check_quality` notes that `best_draw` was drawn from other
      inputs, also set the prompt `get_history` shows for it.
 
-`style/quality.json` holds two threshold sets: `scene_thresholds` (scenes) and
+`config.json` holds two threshold sets: `scene_thresholds` (scenes) and
 `reference_thresholds` (elements and key art, the images every scene is drawn from, so
 held to a higher bar). A criterion with a `null` threshold is not scored. With every threshold of an item's set null, there is no loop: it is `ok` once drawn.
+A draw returns the thresholds that apply to its item, overrides included.
 
 ## Refusals
 

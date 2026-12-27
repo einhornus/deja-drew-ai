@@ -144,12 +144,12 @@ Checklist (reasoning), region by region (main subject, other figures, background
 
 * Artefacts: extra or missing fingers, melted or fused hands, extra or missing limbs,
   wrong facial features, bodies merging into each other or into objects, smeared detail,
-  tiling, seams, and any text, letters or pseudo-writing (when `output.json` sets
+  tiling, seams, and any text, letters or pseudo-writing (when `config.json` sets
   `"no_text": false`, only text the prompt did not ask for, or garbled text).
-* Cut-out, when `output.json` sets `"bg_removal": true`: leftover patches of background, holes in
+* Cut-out, when `config.json` sets `"bg_removal": true`: leftover patches of background, holes in
   the subject, parts of it cut away, a halo along its edge. The draw and
   `view_image` show such an image twice, on the `weak_color` (white by default) and on the
-  `strong_color` (magenta by default) of `output.json`: look for these on the strong colour, and
+  `strong_color` (magenta by default) of `config.json`: look for these on the strong colour, and
   judge everything else, in every criterion, on the weak one. The missing background, either
   backdrop (a checkboard pattern too) and the second copy are not defects.
 * AI look: plastic or airbrushed skin, glossy over-rendered surfaces, generic symmetric

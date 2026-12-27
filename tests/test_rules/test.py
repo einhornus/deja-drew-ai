@@ -300,8 +300,10 @@ def make_style(root: Path, folder: Path, text: bool, bg_removal: bool = False, c
     `bg_removal`, one that clears the background of every image."""
     source = next(p for p in (root / "dejadrew" / "styles", root / "styles") if p.is_dir()) / "monochrome_sketch"
     shutil.copytree(source, folder)
-    if bg_removal:
+    file = folder / "config.json"
+    if not file.is_file():  # when testing a version up to 0.3.5
         file = folder / "output.json"
+    if bg_removal:
         file.write_text(json.dumps({**json.loads(file.read_text(encoding="utf-8")), "bg_removal": True, **(colours or {})}),
                         encoding="utf-8")
     if text:
@@ -309,7 +311,6 @@ def make_style(root: Path, folder: Path, text: bool, bg_removal: bool = False, c
             "Art style: a flat colour comic panel. Clean black ink outlines of even weight, flat colour fills in a "
             "warm limited palette, no gradients, simple shapes, plain light backgrounds, one soft light from the left.\n",
             encoding="utf-8")
-        file = folder / "output.json"
         old = folder / "normalization.json"  # when testing a version up to 0.3.4
         if old.is_file():
             data = json.loads(old.read_text(encoding="utf-8"))

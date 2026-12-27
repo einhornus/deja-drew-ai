@@ -90,9 +90,7 @@ sketch can be added or replaced at any time.
 my_project/
   style/
     prompt.md              style paragraph sent with every request
-    model.json
-    output.json
-    quality.json
+    config.json            every setting
     reference.png          the style in general
   key_art/                 optional; drawn after its elements, before any scene
     prompt.md              what the picture shows
@@ -111,12 +109,12 @@ my_project/
       image.png
   boards/
     board1/
-      output.json          optional; overrides style/output.json for this board
+      config.json          optional; overrides style/config.json for this board
       scene1/
         prompt.md          scene content
         elements.json      ["fox", "forest"]
         sketch.png         optional
-        output.json        optional; overrides the board and the style
+        config.json        optional; overrides the board and the style
         image.png
   .dejadrew/
     cache.sqlite           image cache, draw log, scores, spend
@@ -130,15 +128,28 @@ path of a drawable item relative to the project: `key_art`, `elements/fox` or
 
 `prompt.md` holds the style paragraph. It names no subject.
 
-`model.json`:
+`config.json` holds every setting, in one flat object:
 ```json
 {
   "model": "google/gemini-nano-banana-2.1",
   "quality": null,
   "max_reference_images": 8,
-  "reference_order": ["style", "background", "character", "sketch"]
+  "reference_order": ["style", "background", "character", "sketch"],
+  "width": 1376,
+  "height": 768,
+  "normalization": true,
+  "no_text": true,
+  "bg_removal": false,
+  "weak_color": "white",
+  "strong_color": "magenta",
+  "scene_thresholds": {"style": 80, "elements": 80, "technical": 70, "scene": 80},
+  "reference_thresholds": {"style": 80, "elements": 89, "description": 89, "technical": 70, "scene": 89},
+  "scene_attempts": 5,
+  "reference_attempts": 15
 }
 ```
+
+**The model:**
 * `quality` is required for OpenAI image models (`low|medium|high|auto`) and sent only
   to them.
 * `max_reference_images` is the total cap on attached images. A request over the cap is
@@ -147,18 +158,7 @@ path of a drawable item relative to the project: `key_art`, `elements/fox` or
   images differently, so the order is set per model. For an edit, the image being edited
   is always attached first, before these groups.
 
-`output.json`: the size, three switches and two colours.
-```json
-{
-  "width": 1376,
-  "height": 768,
-  "normalization": true,
-  "no_text": true,
-  "bg_removal": false,
-  "weak_color": "white",
-  "strong_color": "magenta"
-}
-```
+**The output**, a size, three switches and two colours:
 * `width`, `height`: a size the model draws by itself (`sizes.py`, listed in `MODELS.md`). No
   image is ever enlarged, shrunk or cropped. Another size, or a model that is not listed, is an
   error that names the sizes the model has, before anything is paid.
@@ -176,26 +176,10 @@ path of a drawable item relative to the project: `key_art`, `elements/fox` or
 * `strong_color` (default `magenta`): the second panel of that picture. A colour name or a hex
   value, different from `weak_color`.
 
-The style's file sets the size and, where they differ from the defaults, the others. An
-`output.json` in the folder of a board, a scene, an element or the key art holds only the
-settings it changes. Every setting follows one rule: the deepest file that has it wins, so
-item, then board (for a scene), then style. A size or `no_text` that changes makes the images
-it reaches stale; `normalization` and `bg_removal` are applied after the model and do not,
-until a restored element or key art gives its scenes a new reference image. `weak_color` makes
-the images drawn from transparent references stale, `strong_color` none.
-
 Whether the style is monochrome is read from `reference.png`. It decides whether images are
 normalized to gray, and tells the prompting rules to avoid colour words.
 
-`quality.json`:
-```json
-{
-  "scene_thresholds": {"style": 80, "elements": 80, "technical": 70, "scene": 80},
-  "reference_thresholds": {"style": 80, "elements": 89, "description": 89, "technical": 70, "scene": 89},
-  "scene_attempts": 5,
-  "reference_attempts": 15
-}
-```
+**The quality gate:**
 * `scene_thresholds` apply to scenes. `reference_thresholds` apply to the reference items,
   the images every scene is drawn from: element images (style, description, technical)
   and the key art (style, elements, technical, scene). Both sets are required.
@@ -205,13 +189,30 @@ normalized to gray, and tells the prompting rules to avoid colour words.
 * The default reference bars are higher than the scene ones, because every scene
   inherits the mistakes of an element image and of the key art.
 
+### 3.2 Overrides
+
+The style's `config.json` holds all the settings. A `config.json` in the folder of a board, a
+scene, an element or the key art holds only those it changes, and it can change any of them.
+Every setting follows one rule: the deepest file that has it wins, so item, then board (for a
+scene), then style. Values a file does not name stay as they are; the threshold sets follow the
+rule criterion by criterion.
+
+A model, quality, reference order, size or `no_text` that changes makes the images it reaches
+stale. `normalization` and `bg_removal` are applied after the model and do not, until a restored
+element or key art gives its scenes a new reference image. `weak_color` makes the images drawn
+from transparent references stale, `strong_color` none. Thresholds and attempt limits make
+nothing stale: they count from the next check.
+
+Up to 0.3.5 the settings were in `model.json`, `output.json` and `quality.json`. Those files
+are still read, for the settings `config.json` lacks.
+
 ## 4. Request assembly (server, deterministic)
 
 The agent writes only the content: what the picture shows (`prompt.md`), and for an edit
 the fix instruction. The server builds the full request in a fixed way, so the same
 inputs always give the same request. That also keeps the cache key stable.
 
-**Images**, in the `reference_order` from `model.json`, capped at
+**Images**, in the `reference_order` from `config.json`, capped at
 `max_reference_images`:
 * `style`: for a scene, `key_art/image.png` if it exists, otherwise `style/reference.png`.
   Elements and the key art itself always use `style/reference.png`.
@@ -294,7 +295,7 @@ title and hints: read-only, may replace files, or may cost money.
 |---|---|
 | `list_styles()` | The ready-made styles, usable by name in `get_style` and `create_project`. |
 | `get_style(style_path)` | Returns the parsed, validated style. |
-| `create_style(path, prompt, width, height, model, quality, reference_image, normalization?, no_text?, bg_removal?, weak_color?, strong_color?, quality_rules?)` | Writes and validates a style folder. Missing output or quality settings get defaults. With `bg_removal`, removes the background of the reference (about $0.01). |
+| `create_style(path, prompt, width, height, model, quality, reference_image, normalization?, no_text?, bg_removal?, weak_color?, strong_color?, quality_rules?)` | Writes and validates a style folder. Missing settings get defaults. With `bg_removal`, removes the background of the reference (about $0.01). |
 | `draw_style_sample(style_path, subject, seed)` | Draws a test subject in the style into `<style>/samples/`, to try a style before using it. Returns the image inline. |
 
 **Project and items**
@@ -303,12 +304,12 @@ title and hints: read-only, may replace files, or may cost money.
 | `create_project(path, style_path)` | Copies the style into `path/style` and creates the folders. Returns the project summary. |
 | `set_key_art(project, prompt, elements)` | Writes `key_art/prompt.md` and `elements.json`. At least one element; unknown element names are an error. Draws nothing. |
 | `add_element(project, name, type, prompt)` | Writes `meta.json` and `prompt.md`. `type` is `character` or `background`. Draws nothing. |
-| `add_board(project, name, width?, height?, normalization?, no_text?, bg_removal?, weak_color?, strong_color?)` | Creates the board folder. Settings given go to its `output.json`. |
-| `add_scene(project, board, scene, prompt, elements, width?, height?, normalization?, no_text?, bg_removal?, weak_color?, strong_color?)` | Writes `prompt.md` and `elements.json`. Settings given go to its `output.json`. Unknown element names are an error. Draws nothing. |
+| `add_board(project, name, width?, height?, normalization?, no_text?, bg_removal?, weak_color?, strong_color?, model?, quality?, quality_rules?)` | Creates the board folder. Settings given go to its `config.json`. |
+| `add_scene(project, board, scene, prompt, elements, width?, height?, normalization?, no_text?, bg_removal?, weak_color?, strong_color?, model?, quality?, quality_rules?)` | Writes `prompt.md` and `elements.json`. Settings given go to its `config.json`. Unknown element names are an error. Draws nothing. |
 | `set_sketch(project, target, image_path)` | Copies the image to `<target>/sketch.png`. An empty path removes the sketch. |
 | `preview_request(project, target)` | Returns the assembled request (section 4). Draws nothing. |
 
-**Drawing.** Each draw or edit post-processes its output as the `output.json` settings ask and returns:
+**Drawing.** Each draw or edit post-processes its output as the `config.json` settings ask and returns:
 * the image, inline (MCP image content), so the agent can see it; one with a removed background
   on `weak_color` and on `strong_color`, with a `view` note;
 * its path, the seed and the attempt number for this target;
@@ -321,7 +322,7 @@ title and hints: read-only, may replace files, or may cost money.
 | `draw_scene(project, board, scene, seed)` | Draws the scene's `image.png`. |
 | `edit_key_art(project, instruction, seed)` / `edit_element(project, name, instruction, seed)` / `edit_scene(project, board, scene, instruction, seed)` | Image-to-image: the current `image.png` plus the fix instruction, with the same references. The agent decides between an edit and a redraw. |
 | `restore_image(project, target, draw)` | Brings an earlier draw or edit back as `image.png`, without a model call. |
-| `normalize(project, image_path)` | Removes the background of an image the server did not draw (imported) and normalizes it, as the `output.json` settings ask: those of the item whose folder holds it, else the style's. |
+| `normalize(project, image_path)` | Removes the background of an image the server did not draw (imported) and normalizes it, as the `config.json` settings ask: those of the item whose folder holds it, else the style's. |
 | `view_image(project, image_path)` | Returns the picture to score an image file from: a transparent one on `weak_color` and on `strong_color`, any other as it is. Writes nothing. |
 
 Guard: when the project has `key_art/prompt.md` but no `key_art/image.png`, the scene
@@ -330,7 +331,7 @@ draw and edit tools refuse and tell the agent to run `draw_key_art` first.
 **Quality and status**
 | Tool | Effect |
 |---|---|
-| `check_quality(project, target, seed, scores)` | Deterministic gate. `scores` is `{criterion: {reasoning, deviations, score}}`, written in that order, as produced by the QC templates; the score must lie in the band its deviations set. Stores the scores and compares them with `quality.json`. Returns `accept`, the list of `failed` criteria, the attempts used, what to try next, and `stop: true` with `best_draw` (the highest geometric mean) once the attempt limit is reached. |
+| `check_quality(project, target, seed, scores)` | Deterministic gate. `scores` is `{criterion: {reasoning, deviations, score}}`, written in that order, as produced by the QC templates; the score must lie in the band its deviations set. Stores the scores and compares them with the thresholds in `config.json`. Returns `accept`, the list of `failed` criteria, the attempts used, what to try next, and `stop: true` with `best_draw` (the highest geometric mean) once the attempt limit is reached. |
 | `get_status(project)` | Every item with its state: `missing`, `stale` (its input hash changed, for example after its prompt, sketch, key art or an element image changed), `unscored`, `rejected`, `blocked` or `ok`. Also returns the project spend. |
 | `get_history(project, target)` | The draws and edits of the target, each with its draw number, seed, time, input hash, the prompt it was drawn from, scores, cost, and whether it was accepted. |
 

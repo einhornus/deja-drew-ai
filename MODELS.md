@@ -1,6 +1,6 @@
 # Image models
 
-The models that work as `model` in a style's `model.json`, with every size each can draw, its
+The models that work as `model` in a style's `config.json`, with every size each can draw, its
 price, how well it drew a test scene and how long it is likely to last.
 
 Measured on 2026-12-27 through OpenRouter's `/api/v1/chat/completions`, the endpoint DejaDrew
@@ -190,7 +190,7 @@ prompt) added to the price of the image. "Max refs" is the limit OpenRouter list
 
 * **The price is for the image alone.** Reference images cost extra: see the table above, where the
   last column is the full charge for a real request.
-* **`width` and `height` in `output.json` must be one of the sizes listed for the model.** DejaDrew
+* **`width` and `height` in `config.json` must be one of the sizes listed for the model.** DejaDrew
   never resizes or crops an image, so any other size is an error, before anything is charged.
 * The rows are aspect ratios and the columns size tiers (`image_config.image_size`). DejaDrew asks
   for the ratio and tier that give your size. "Default" is what the model draws when no tier is asked for.
@@ -286,7 +286,7 @@ One tier.
 > [!CAUTION]
 > **🛑 OpenAI shuts down the model behind it, `gpt-image-2`, on 2027-02-10.**
 
-The price depends on the tier and the ratio. `model.json` must have a `quality`, but it made no
+The price depends on the tier and the ratio. `config.json` must have a `quality`, but it made no
 difference to the price: a square image cost $0.222 at both low and medium.
 
 | Ratio | **1K** (default) | 2K |
