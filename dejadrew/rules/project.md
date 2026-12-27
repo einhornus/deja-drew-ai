@@ -39,7 +39,7 @@ A summary of what goes wrong most often. The guides hold the full rules.
 
 ## Abstractions
 
-* **Style**: a folder (`prompt.md`, `model.json`, `size.json`, `normalization.json`,
+* **Style**: a folder (`prompt.md`, `model.json`, `output.json`,
   `quality.json`, `reference.png`) that describes a look in general. Reusable. See
   the `style-creation` guide.
 * **Project**: a folder. `create_project` copies the style into `<project>/style`; that
@@ -69,8 +69,14 @@ sketch at any time.
 ## Targets
 
 Names are slugs (`[a-z0-9_-]+`). A **target** is an item's path relative to the project:
-`key_art`, `elements/fox`, `boards/board1/scene1`. Size: scene `size.json`, then board,
-then style; elements and key art always use the style size.
+`key_art`, `elements/fox`, `boards/board1/scene1`.
+
+**Output settings** (`width`, `height`, `normalization`, `no_text`, `bg_removal`,
+`weak_color`, `strong_color`) are in
+`style/output.json`. A board, a scene, an element or the key art can have its own
+`output.json` with only the settings it changes. Each setting comes from the deepest file
+that has it: the item, then its board, then the style. `add_board` and `add_scene` write
+theirs; for an element or the key art, write the file by hand.
 
 ## Order of work
 

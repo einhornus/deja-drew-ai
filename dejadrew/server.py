@@ -2,7 +2,7 @@
 
 The agent writes every prompt, looks at every image and scores it. The
 server keeps the project files, builds each image request
-deterministically, makes the image call (its only AI call), normalizes,
+deterministically, makes the image and background removal calls (its only AI calls), normalizes,
 caches, applies the quality gate, and tracks status, history and spend.
 """
 
@@ -17,7 +17,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from . import __version__, draw as drawing, guides, normalize as norm, prompts, quality, request
+from . import __version__, draw as drawing, guides, prompts, quality, request
 from . import project as projects
 from . import style as styles
 from .imagegen import ImageGenError
@@ -107,14 +107,15 @@ def get_guide(name: Literal["project", "prompting", "quality", "style-creation",
 def list_styles() -> dict:
     """The ready-made styles that come with DejaDrew. create_project and get_style take them by name."""
     return {"styles": [
-        {"name": name, "size": f"{s.width}x{s.height}", "monochrome": s.monochrome, "transparent": s.transparent,
+        {"name": name, "size": f"{s.width}x{s.height}", "monochrome": s.monochrome, "bg_removal": s.bg_removal,
          "look": s.prompt.split("\n\n", 1)[0], "reference": str(s.reference)}
         for name, s in ((name, styles.load(path)) for name, path in styles.bundled().items())]}
 
 
 @tool("Read a style", "read")
 def get_style(style_path: str) -> dict:
-    """Return the parsed, validated style folder (prompt, model, size, normalization, quality, reference).
+    """Return the parsed, validated style folder (prompt, model, output, quality, reference),
+    and `monochrome`: whether reference.png has no colour, so prompts should name none.
     Takes an absolute path (a project's copy too: <project>/style) or a name from list_styles. See get_guide('style-creation')."""
     return styles.load(styles.find(style_path)).describe()
 
@@ -128,26 +129,30 @@ def create_style(
     model: str,
     quality: str | None,
     reference_image: str,
-    normalization: dict | None = None,
+    normalization: bool = False,
+    no_text: bool = True,
+    bg_removal: bool = False,
+    weak_color: str = "white",
+    strong_color: str = "magenta",
     quality_rules: dict | None = None,
 ) -> dict:
     """Write and validate a style folder at an absolute path. `prompt` is the style paragraph and names no subject.
+    `width` and `height` must be a size `model` can draw, as nothing is ever resized: another one is an error that lists them.
     `quality` (low|medium|high|auto) is required for OpenAI image models, else null.
-    `reference_image` is copied to reference.png. `normalization` takes the keys `measure` returns plus
-    enabled, is_monochrome, transparent, no_text (default true: the request forbids text in images);
-    `quality_rules` takes
-    scene_thresholds, reference_thresholds, scene_attempts, reference_attempts.
-    Missing settings get defaults (normalization disabled). Follow get_guide('style-creation')."""
-    return styles.write(path, prompt, width, height, model, quality, reference_image, normalization,
-                        quality_rules).describe()
-
-
-@tool("Measure a reference image", "read")
-def measure(image_path: str) -> dict:
-    """Measure normalization constants (stroke_width, line_values, wash_values, ref_width) and a
-    monochrome guess from a reference image, for normalization.json. See get_guide('style-creation')."""
-    path = Path(image_path).expanduser()
-    return {**styles.measured(norm.measure(path)), "is_monochrome": norm.guess_monochrome(path)}
+    `reference_image` is copied to reference.png, without its background when `bg_removal` is on (about $0.01). The size and
+    switches and colours go to output.json; a board or an item can override each of them later:
+    `normalization` pulls every image toward the stroke width and tones measured from reference.png;
+    `no_text` makes the request forbid text in images; `bg_removal` is for looks that need no
+    background (game sprites, icons, stickers): it makes the background of every image transparent, key art and
+    places included, about $0.01 more per image. Choose the size and switches first, from what the images are for; ask the user when that is unclear.
+    A transparent image is never sent to a model as it is: `weak_color` (a colour name, a hex value or
+    "checkboard") goes behind it as a reference, and you score it on that and on `strong_color`, a
+    colour the subject must not have.
+    `quality_rules` takes scene_thresholds, reference_thresholds, scene_attempts, reference_attempts;
+    missing ones get defaults. Follow get_guide('style-creation')."""
+    return styles.write(path, prompt, width, height, model, quality, reference_image, normalization=normalization,
+                        no_text=no_text, bg_removal=bg_removal, weak_color=weak_color, strong_color=strong_color,
+                        quality_rules=quality_rules).describe()
 
 
 @tool("Draw a style sample", "draw", structured=False)
@@ -187,10 +192,22 @@ def add_element(project: str, name: str, type: str, prompt: str) -> dict:
 
 
 @tool("Create a board", "write")
-def add_board(project: str, name: str, width: int | None = None, height: int | None = None) -> dict:
-    """Create a board folder (a named group of scenes). A size, when given, overrides the style size
-    for its scenes."""
-    folder = projects.add_board(projects.root(project), name, width, height)
+def add_board(
+    project: str,
+    name: str,
+    width: int | None = None,
+    height: int | None = None,
+    normalization: bool | None = None,
+    no_text: bool | None = None,
+    bg_removal: bool | None = None,
+    weak_color: str | None = None,
+    strong_color: str | None = None,
+) -> dict:
+    """Create a board folder (a named group of scenes). The size, switches and colours, when given, override
+    the style's output.json for its scenes; leave them out to use the style's."""
+    folder = projects.add_board(projects.root(project), name, width=width, height=height,
+                                normalization=normalization, no_text=no_text, bg_removal=bg_removal,
+                                weak_color=weak_color, strong_color=strong_color)
     return {"status": "ok", "path": str(folder)}
 
 
@@ -203,12 +220,19 @@ def add_scene(
     elements: list[str],
     width: int | None = None,
     height: int | None = None,
+    normalization: bool | None = None,
+    no_text: bool | None = None,
+    bg_removal: bool | None = None,
+    weak_color: str | None = None,
+    strong_color: str | None = None,
 ) -> dict:
     """Add or update a scene: its prompt (the scene only: who, doing what, where; no looks, no style)
-    and the elements visible in it. A size, when given, overrides the board and style size.
-    Draws nothing. See get_guide('prompting')."""
+    and the elements visible in it. The size, switches and colours, when given, override
+    the board's and the style's output.json; leave them out to use those. Draws nothing. See get_guide('prompting')."""
     root = projects.root(project)
-    it = projects.add_scene(root, board, scene, prompt, elements, width, height)
+    it = projects.add_scene(root, board, scene, prompt, elements, width=width, height=height,
+                            normalization=normalization, no_text=no_text, bg_removal=bg_removal,
+                                weak_color=weak_color, strong_color=strong_color)
     return _written(root, it, it.dir)
 
 
@@ -232,7 +256,8 @@ def preview_request(project: str, target: str, instruction: str | None = None) -
 # --- drawing -----------------------------------------------------------------
 
 _DRAW_NOTE = (
-    " Returns the image inline, its path, the seed, the attempt number, and the QC criteria to score "
+    " Returns the image inline (one with a removed background twice, on weak_color and on strong_color; `view` "
+    "explains it), its path, the seed, the attempt number, and the QC criteria to score "
     "with get_guide('quality'), then call check_quality. A refusal returns status blocked: reword "
     "the prompt (get_guide('prompting')) and draw again. The same inputs and seed come back from "
     "the cache for free. If the call times out, repeat it with the same seed: it does not pay twice."
@@ -284,15 +309,27 @@ def edit_scene(project: str, board: str, scene: str, instruction: str, seed: int
 @tool("Restore an earlier image", "write", structured=False)
 def restore_image(project: str, target: str, draw: int) -> list:
     """Bring back an earlier draw or edit of a target as its image.png, for free: `draw` is the number
-    check_quality returns as best_draw, or one from get_history. Returns the image inline."""
+    check_quality returns as best_draw, or one from get_history. (With bg_removal, about $0.01 if its background was never removed.)
+    Returns the image inline."""
     return _drawn(*drawing.restore(project, target, draw))
 
 
 @tool("Normalize an image", "write")
 def normalize(project: str, image_path: str) -> dict:
-    """Normalize an image the server did not draw (imported artwork), in place, with the project
-    style's normalization.json. An image already normalized is left alone."""
+    """Post-process an image the server did not draw (imported artwork), in place, the way draws are:
+    background removal, then normalization, whichever output.json turns on (that
+    of the item whose folder holds the image, else the style's). Removing a background costs about $0.01. An image already
+    done is left alone."""
     return drawing.normalize_file(project, image_path)
+
+
+@tool("View an image for scoring", "read", structured=False)
+def view_image(project: str, image_path: str) -> list:
+    """Make the picture to score an image from, inline. A transparent image is shown twice, on the weak_color
+    and on the strong_color of its output.json settings; any other as it is. Draws return this picture
+    already: use the tool for the transparent files to compare against, and to look at an image again.
+    Writes nothing and is free. Takes an absolute path."""
+    return _drawn(*drawing.view(project, image_path))
 
 
 # --- quality and status ------------------------------------------------------

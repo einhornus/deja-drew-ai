@@ -1,12 +1,14 @@
-"""Draw one scene three times with the image model, in isolation.
+"""Draw one scene three times with every supported image model, in isolation.
 
 Only `dejadrew.imagegen.generate` is used: no project, no style folder, no
-cache, no normalization. The style's prompt, size and model settings are
-copied in below as constants, and the request is assembled by the server's
-own `request._parts`, so it has exactly the layout of a scene request. Every run calls OpenRouter
-(needs OPENROUTER_API_KEY, costs credit).
+cache, no normalization. The style's prompt is copied in below as a constant,
+and the request is assembled by the server's own `request._parts`, so it has
+exactly the layout of a scene request. Each model of `dejadrew/sizes.py` draws
+at its own default size for RATIO. Every run calls OpenRouter (needs
+OPENROUTER_API_KEY, costs credit: about $2.30 per seed, see MODELS.md).
 
-Results: output/scene_seed<N>.png (the model's image as returned), and
+Results: output/scene_<model>_seed<N>.png (the model's image as returned; the
+"/" of the model name is written "_"), and
 output/request.txt with the prompt as sent, each reference image shown as
 [image N: path] where it is attached.
 """
@@ -20,24 +22,23 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 
+import httpx
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO))
 
-from dejadrew import imagegen, request  # noqa: E402
+from dejadrew import imagegen, request, sizes  # noqa: E402
 
 # --- constants ---------------------------------------------------------------
 REFERENCES_DIR = HERE / "references"
 OUTPUT_DIR = HERE / "output"
-SEEDS = (1, 2, 3)
+SEEDS = (1,)
 
-# Copied from dejadrew/styles/monochrome_sketch/model.json and size.json.
-MODEL = "google/gemini-3-pro-image"
-QUALITY = None
-WIDTH, HEIGHT = 1280, 720
-ASPECT_RATIO = "16:9"
+MODELS = sizes.MODELS  # every supported model; shorten to compare only some
+QUALITY = "medium"  # sent only to OpenAI models, which require one
+RATIO = "16:9"
 
 # Copied from dejadrew/styles/monochrome_sketch/prompt.md.
 STYLE_PROMPT = """\
@@ -79,6 +80,10 @@ def build_parts() -> list:
     return request._parts(style, "scene", refs, f"# Scene to draw\n{SCENE_PROMPT}")
 
 
+def output_path(model: str, seed: int) -> Path:
+    return OUTPUT_DIR / f"scene_{model.replace('/', '_')}_seed{seed}.png"
+
+
 def main() -> None:
     images = [REFERENCES_DIR / name for _, _, name in IMAGES]
     missing = [p for p in images if not p.is_file()]
@@ -92,19 +97,22 @@ def main() -> None:
     (OUTPUT_DIR / "request.txt").write_text(shown + "\n", encoding="utf-8")
 
     total = 0.0
-    for seed in SEEDS:
-        start = time.perf_counter()
-        try:
-            raw, cost = imagegen.generate(MODEL, parts, ASPECT_RATIO, seed, QUALITY)
-        except imagegen.ImageGenError as exc:
-            print(f"seed {seed}: {'BLOCKED' if exc.blocked else 'FAILED'}  {exc}")
-            continue
-        seconds = time.perf_counter() - start
-        out = OUTPUT_DIR / f"scene_seed{seed}.png"
-        img = Image.open(io.BytesIO(raw))
-        img.save(out, "PNG")
-        total += cost or 0.0
-        print(f"seed {seed}: {out.name}  {img.width}x{img.height}  cost={cost}  {seconds:.1f}s")
+    for model in MODELS:
+        for seed in SEEDS:
+            start = time.perf_counter()
+            try:
+                # No image_size: the model draws its default (cheapest) tier.
+                raw, cost = imagegen.generate(model, parts, RATIO, seed, QUALITY)
+            except (imagegen.ImageGenError, httpx.HTTPError) as exc:
+                blocked = isinstance(exc, imagegen.ImageGenError) and exc.blocked
+                print(f"{model} seed {seed}: {'BLOCKED' if blocked else 'FAILED'}  {exc}", flush=True)
+                continue
+            seconds = time.perf_counter() - start
+            out = output_path(model, seed)
+            img = Image.open(io.BytesIO(raw))
+            img.save(out, "PNG")
+            total += cost or 0.0
+            print(f"{model} seed {seed}: {out.name}  {img.width}x{img.height}  cost={cost}  {seconds:.1f}s", flush=True)
     print(f"\ntotal cost: {total:.4f} credits, results in {OUTPUT_DIR}")
 
 

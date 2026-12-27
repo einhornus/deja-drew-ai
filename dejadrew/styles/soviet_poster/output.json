@@ -1,0 +1,9 @@
+{
+  "width": 848,
+  "height": 1264,
+  "normalization": false,
+  "no_text": false,
+  "bg_removal": false,
+  "weak_color": "white",
+  "strong_color": "magenta"
+}

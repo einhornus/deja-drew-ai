@@ -2,9 +2,9 @@
 
     prompt.md           style paragraph sent with every request; names no subject
     model.json          {"model", "quality", "max_reference_images", "reference_order"}
-    size.json           {"width", "height"}
-    normalization.json  `normalize.DrawingStyle` keys plus "enabled",
-                        "is_monochrome", "transparent" and "no_text"
+    output.json         {"width", "height", "normalization", "no_text", "bg_removal",
+                         "weak_color", "strong_color"};
+                        a board or an item can override any of them (`project.styled`)
     quality.json        {"scene_thresholds": {style, elements, technical, scene},
                          "reference_thresholds": {style, elements, description,
                                                   technical, scene},
@@ -12,23 +12,25 @@
     reference.png       the style in general
 
 `load` parses and validates the folder strictly. `write` creates one,
-filling defaults for whatever is not given.
+filling defaults for whatever is not given. With `bg_removal` it also removes the
+background of the reference, so the reference looks like the images drawn from it.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import shutil
-import typing
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from PIL import Image
 
+from . import backdrop, background, sizes
 from .config import STYLES_DIR
-from .imagegen import is_openai
-from .normalize import DrawingStyle
+from .imagegen import decode, is_openai
+from .normalize import is_cut_out, is_monochrome
+from .store import Store
 
 QUALITIES = ("auto", "low", "medium", "high")
 GROUPS = ("style", "background", "character", "sketch")
@@ -52,23 +54,26 @@ _RENAMED = {
 }
 
 DEFAULT_MODEL = {
-    "model": "google/gemini-3-pro-image",
+    "model": "google/gemini-nano-banana-2.1",
     "quality": None,
     "max_reference_images": 8,
     "reference_order": list(GROUPS),
 }
-DEFAULT_NORMALIZATION = {"enabled": False, "is_monochrome": False, "transparent": False, "no_text": True}
+SWITCHES = ("normalization", "no_text", "bg_removal")
+DEFAULT_OUTPUT = {"normalization": False, "no_text": True, "bg_removal": False,
+                  "weak_color": "white", "strong_color": "magenta"}
+OUTPUT_KEYS = ("width", "height", *DEFAULT_OUTPUT)
+# Up to 0.3.4 these settings were in two files, under these names.
+_OLD_OUTPUT = {
+    "size.json": {"width": "width", "height": "height"},
+    "normalization.json": {"normalization": "enabled", "no_text": "no_text", "bg_removal": "transparent"},
+}
 DEFAULT_QUALITY = {
     "scene_thresholds": {"style": 80, "elements": 80, "technical": 70, "scene": 80},
     "reference_thresholds": {"style": 80, "elements": 89, "description": 89, "technical": 70, "scene": 89},
     "scene_attempts": 5,
     "reference_attempts": 15,
 }
-
-# OpenRouter image_config accepts these ratios. A size is snapped to the
-# nearest one and the PNG is cropped to the exact pixels.
-_STANDARD = ((1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9))
-_FLAGS = ("enabled", "is_monochrome", "transparent", "no_text")
 
 
 @dataclass(frozen=True)
@@ -83,18 +88,28 @@ class Style:
     reference_order: tuple[str, ...]
     width: int
     height: int
-    drawing: DrawingStyle | None  # None when normalization is disabled
-    monochrome: bool
-    transparent: bool
+    normalization: bool  # images are pulled toward the look measured from reference.png
     no_text: bool  # the request forbids text in the image (request.RULES)
+    bg_removal: bool  # the background is made transparent (background.remove)
+    weak_color: str  # behind transparent references, and in the first panel of the scoring picture
+    strong_color: str  # in its second panel
     scene_thresholds: dict[str, int | None]  # scenes
     reference_thresholds: dict[str, int | None]  # elements and key art
     scene_attempts: int
     reference_attempts: int
 
+    def __post_init__(self) -> None:
+        if backdrop.key(self.weak_color) == backdrop.key(self.strong_color):
+            raise ValueError(f"weak_color and strong_color are both {self.strong_color}: output.json needs two that differ")
+
     @property
     def reference(self) -> Path:
         return self.path / "reference.png"
+
+    @cached_property
+    def monochrome(self) -> bool:
+        """Whether reference.png has no colour. Read from the image, never stored."""
+        return is_monochrome(self.reference)
 
     def thresholds(self, kind: str) -> dict[str, int | None]:
         """The threshold set for an item kind: reference items, else scenes."""
@@ -110,30 +125,64 @@ class Style:
             "path": str(self.path),
             "prompt": self.prompt,
             "model": _read(self.path / "model.json"),
-            "size": {"width": self.width, "height": self.height},
-            "normalization": _read(self.path / "normalization.json"),
+            "output": {key: getattr(self, key) for key in OUTPUT_KEYS},
+            "monochrome": self.monochrome,
             "quality": _read(self.path / "quality.json"),
             "reference": str(self.reference),
         }
 
 
-def aspect_ratio(width: int, height: int) -> str:
-    """Nearest OpenRouter ratio to `width`:`height`."""
-    g = math.gcd(width, height)
-    if (width // g, height // g) in _STANDARD:
-        return f"{width // g}:{height // g}"
-    best = min(_STANDARD, key=lambda p: abs(p[0] / p[1] - width / height))
-    return f"{best[0]}:{best[1]}"
-
-
-def parse_size(data, where: str) -> tuple[int, int]:
-    """Validate a `{"width", "height"}` object. `where` names the file in errors."""
+def check_output(data, where: str | Path) -> dict:
+    """Validate output settings, all of them or only some. `where` names the file in errors."""
     if not isinstance(data, dict):
-        raise ValueError(f"{where} must be an object with width and height")
-    w, h = data.get("width"), data.get("height")
-    if not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (w, h)):
-        raise ValueError(f"{where} needs positive integer width and height")
-    return w, h
+        raise ValueError(f"{where} must be a JSON object")
+    unknown = sorted(set(data) - set(OUTPUT_KEYS))
+    if unknown:
+        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} (it takes {', '.join(OUTPUT_KEYS)})")
+    for key, value in data.items():
+        if key in ("weak_color", "strong_color"):
+            if key == "weak_color" and value == backdrop.CHECKBOARD:
+                continue
+            try:
+                backdrop.rgb(value)
+            except ValueError as exc:
+                other = f", or {backdrop.CHECKBOARD}" if key == "weak_color" else ""
+                raise ValueError(f"{where} {key}: {exc}{other}") from exc
+        elif key in SWITCHES:
+            if not isinstance(value, bool):
+                raise ValueError(f"{where} {key} must be true or false")
+        elif isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{where} {key} must be a positive integer")
+    return data
+
+
+def read_output(folder: Path) -> dict:
+    """The settings the output.json of `folder` has; empty when there is none.
+
+    Settings it lacks are taken from the files of earlier versions, if they are still
+    there; whatever else those hold is ignored.
+    """
+    found = {}
+    for name, keys in _OLD_OUTPUT.items():
+        if (folder / name).is_file():
+            raw = _read(folder / name)
+            found.update(check_output({key: raw[old] for key, old in keys.items() if old in raw}, folder / name))
+    where = folder / "output.json"
+    if where.is_file():
+        found.update(check_output(_read(where), where))
+    return found
+
+
+def write_output(folder: Path, given: dict) -> None:
+    """Set the settings of `given` that are not None in the output.json of `folder`, keeping its others."""
+    given = {key: value for key, value in given.items() if value is not None}
+    if not given:
+        return
+    where = folder / "output.json"
+    merged = {**read_output(folder), **check_output(given, where)}
+    _write(where, {key: merged[key] for key in OUTPUT_KEYS if key in merged})
+    for name in _OLD_OUTPUT:  # their settings are in output.json now
+        (folder / name).unlink(missing_ok=True)
 
 
 def bundled() -> dict[str, Path]:
@@ -178,8 +227,9 @@ def load(path: str | Path) -> Style:
     if not isinstance(order, list) or sorted(order) != sorted(GROUPS):
         raise ValueError(f"{folder / 'model.json'} reference_order must list each of {', '.join(GROUPS)} once")
 
-    width, height = parse_size(_read(folder / "size.json"), str(folder / "size.json"))
-    drawing, monochrome, transparent, no_text = _normalization(folder / "normalization.json")
+    output = {**DEFAULT_OUTPUT, **read_output(folder)}
+    if "width" not in output or "height" not in output:
+        raise ValueError(f"{folder / 'output.json'} needs width and height")
     scene_thresholds, reference_thresholds, scene_attempts, reference_attempts = _quality_rules(folder / "quality.json")
     return Style(
         path=folder,
@@ -188,12 +238,7 @@ def load(path: str | Path) -> Style:
         quality=quality,
         max_reference_images=cap,
         reference_order=tuple(order),
-        width=width,
-        height=height,
-        drawing=drawing,
-        monochrome=monochrome,
-        transparent=transparent,
-        no_text=no_text,
+        **output,
         scene_thresholds=scene_thresholds,
         reference_thresholds=reference_thresholds,
         scene_attempts=scene_attempts,
@@ -209,19 +254,36 @@ def write(
     model: str,
     quality: str | None,
     reference_image: str | Path,
-    normalization: dict | None = None,
+    normalization: bool = DEFAULT_OUTPUT["normalization"],
+    no_text: bool = DEFAULT_OUTPUT["no_text"],
+    bg_removal: bool = DEFAULT_OUTPUT["bg_removal"],
+    weak_color: str = DEFAULT_OUTPUT["weak_color"],
+    strong_color: str = DEFAULT_OUTPUT["strong_color"],
     quality_rules: dict | None = None,
 ) -> Style:
-    """Write a style folder (replacing its files) and return it validated."""
+    """Write a style folder (replacing its files) and return it validated.
+
+    Raises ValueError, before anything is written, when `model` cannot draw `width`x`height`.
+
+    With `bg_removal`, reference.png is `reference_image` without its background: a paid call,
+    unless that image is a cut-out already or was cut out for this style before. It comes
+    first, so nothing is replaced when it fails.
+    """
     folder = Path(path).expanduser().resolve()
     source = Path(reference_image).expanduser()
     if not source.is_file():
         raise FileNotFoundError(f"No reference image at {source}")
+    model = model.strip()
+    sizes.native(model, width, height)
+    if bg_removal:
+        background.check_size(width, height)
+    cut = _cut_out(source, folder) if bg_removal else None
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "prompt.md").write_text(prompt.strip() + "\n", encoding="utf-8")
     _write(folder / "model.json", {**DEFAULT_MODEL, "model": model, "quality": quality})
-    _write(folder / "size.json", {"width": width, "height": height})
-    _write(folder / "normalization.json", {**DEFAULT_NORMALIZATION, **(normalization or {})})
+    _write(folder / "output.json", {"width": width, "height": height, "normalization": normalization,
+                                    "no_text": no_text, "bg_removal": bg_removal,
+                                    "weak_color": weak_color, "strong_color": strong_color})
     rules = {**DEFAULT_QUALITY, **(quality_rules or {})}
     for key in THRESHOLD_SETS:
         given = rules.get(key)
@@ -229,21 +291,27 @@ def write(
             rules[key] = {**DEFAULT_QUALITY[key], **(given or {})}
     _write(folder / "quality.json", rules)
     target = folder / "reference.png"
-    if source.resolve() != target:
+    if cut is not None:
+        cut.save(target, "PNG")
+    elif source.resolve() != target:
         with Image.open(source) as img:
             img.save(target, "PNG")
     return load(folder)
 
 
+def _cut_out(source: Path, folder: Path) -> Image.Image | None:
+    """The image at `source` without its background, or None when it is a cut-out already."""
+    with Image.open(source) as img:
+        if is_cut_out(img):
+            return None
+    img = decode(source.read_bytes())
+    with Store(folder) as db:
+        return background.remove(img, db)[0]
+
+
 def copy(source: Path, destination: Path) -> None:
     """Copy a style folder, leaving out its candidate references, its samples and its database."""
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns("references", "samples", ".dejadrew"))
-
-
-def measured(drawing: DrawingStyle) -> dict:
-    """The measured keys of a `DrawingStyle`, for normalization.json."""
-    full = asdict(drawing)
-    return {k: full[k] for k in ("ref_width", "stroke_width", "line_values", "wash_values")}
 
 
 # --- parsing helpers ---------------------------------------------------------
@@ -309,81 +377,3 @@ def _quality_rules(where: Path) -> tuple[dict[str, int | None], dict[str, int | 
             raise ValueError(f"{where} {key} must be a positive integer")
         counts.append(value)
     return sets[0], sets[1], counts[0], counts[1]
-
-
-def _normalization(where: Path) -> tuple[DrawingStyle | None, bool, bool, bool]:
-    """Parse normalization.json: the DrawingStyle (None when disabled), monochrome, transparent, no_text."""
-    raw = dict(_read(where))
-    flags = {}
-    for key in _FLAGS:
-        value = raw.pop(key, DEFAULT_NORMALIZATION[key])
-        if not isinstance(value, bool):
-            raise ValueError(f"{where} {key} must be true or false")
-        flags[key] = value
-    hints = typing.get_type_hints(DrawingStyle)
-    unknown = sorted(set(raw) - set(hints))
-    if unknown:
-        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
-    drawing = DrawingStyle(**{k: _coerce(where, k, v, hints[k]) for k, v in raw.items()})
-    _check(where, drawing)
-    return (drawing if flags["enabled"] else None), flags["is_monochrome"], flags["transparent"], flags["no_text"]
-
-
-def _number(where: Path, key: str, raw) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise ValueError(f"{where} {key} must be a number")
-    return float(raw)
-
-
-def _coerce(where: Path, key: str, raw, annotation):
-    if annotation is int:
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
-            raise ValueError(f"{where} {key} must be a positive integer")
-        return raw
-    if typing.get_origin(annotation) is tuple:
-        args = typing.get_args(annotation)
-        count = None if not args or args[-1] is Ellipsis else len(args)
-        if not isinstance(raw, list) or not raw or (count is not None and len(raw) != count):
-            size = f"{count} numbers" if count else "a non-empty list of numbers"
-            raise ValueError(f"{where} {key} must be {size}")
-        return tuple(_number(where, key, item) for item in raw)
-    return _number(where, key, raw)
-
-
-def _check(where: Path, s: DrawingStyle) -> None:
-    """Range checks on a DrawingStyle loaded from normalization.json."""
-    def fail(message: str):
-        raise ValueError(f"{where} {message}")
-
-    if not 0.0 < s.bg <= 1.0:
-        fail("bg must be between 0 and 1")
-    if not 0.0 <= s.ink_threshold < s.bg:
-        fail("ink_threshold must be from 0 up to bg")
-    if s.wash_radius <= 0 or s.stroke_width <= 0:
-        fail("wash_radius and stroke_width must be positive")
-    if s.max_width_change < 0:
-        fail("max_width_change must be non-negative")
-    for name in ("line_threshold", "wash_threshold"):
-        if not 0.0 <= getattr(s, name) < 1.0:
-            fail(f"{name} must be from 0 up to 1")
-    for q, v in (("line_quantiles", "line_values"), ("wash_quantiles", "wash_values")):
-        qs, vs = getattr(s, q), getattr(s, v)
-        if len(qs) != len(vs):
-            fail(f"{q} and {v} must be the same length (default quantiles have {len(qs)})")
-        if any(x <= 0 or x >= 1 for x in qs) or any(a >= b for a, b in zip(qs, qs[1:])):
-            fail(f"{q} must increase strictly inside 0 to 1")
-        if any(x < 0 or x > 1 for x in vs):
-            fail(f"{v} must be from 0 to 1")
-    for name in ("width_strength", "line_strength", "wash_strength"):
-        if not 0.0 <= getattr(s, name) <= 1.0:
-            fail(f"{name} must be from 0 to 1")
-    for name in ("width_ratio_limits", "slope_limits"):
-        lo, hi = getattr(s, name)
-        if lo <= 0 or lo > hi:
-            fail(f"{name} must be a positive low, high pair")
-    lo, hi = s.density_guard
-    if lo < 0 or hi > 1 or lo >= hi:
-        fail("density_guard must be a low, high pair inside 0 to 1")
-    near, far = s.snap
-    if near < 0 or far <= near:
-        fail("snap must be a near, far pair with near < far")

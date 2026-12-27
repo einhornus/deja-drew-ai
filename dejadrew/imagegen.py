@@ -1,9 +1,11 @@
-"""Image generation through OpenRouter: one raw HTTP call, no SDK.
+"""Image generation through OpenRouter: one raw HTTP call (`post`, which `background.py` shares), no SDK.
 
-Google's and OpenAI's image models are both chat-completion models on
-OpenRouter that answer with `message.images`, so one request shape covers
-them. The request is one user message whose content interleaves text
-blocks and images, in the order given.
+Every image model OpenRouter serves on chat completions answers with
+`message.images`, so one request shape covers them all; only `modalities`
+differs. Many image models are served only on `/api/v1/images`, which has no
+interleaved content, and answer 404 here. `MODELS.md` lists the ones that work.
+The request is one user message whose content interleaves text blocks and
+images, in the order given.
 Caching is the caller's job (`store.Store`).
 """
 
@@ -17,7 +19,7 @@ from pathlib import Path
 import httpx
 from PIL import Image, ImageOps
 
-from . import config
+from . import backdrop, config
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -38,8 +40,14 @@ class ImageGenError(RuntimeError):
 
 
 def is_openai(model: str) -> bool:
-    """True when `model` is an OpenRouter OpenAI slug, such as `openai/gpt-image-2`."""
+    """True when `model` is an OpenRouter OpenAI slug, such as `openai/gpt-5.4-image-2`."""
     return model.split("/", 1)[0].lower() == "openai"
+
+
+def modalities(model: str) -> list[str]:
+    """The `modalities` to ask of `model`. Google's and OpenAI's chat image models
+    also write text; the others only draw, and answer 404 when text is asked for."""
+    return ["image", "text"] if model.split("/", 1)[0].lower() in ("google", "openai") else ["image"]
 
 
 def decode(data: bytes) -> Image.Image:
@@ -48,22 +56,29 @@ def decode(data: bytes) -> Image.Image:
     img.load()
     img = ImageOps.exif_transpose(img)
     if img.mode in ("RGBA", "LA", "P"):
-        img = img.convert("RGBA")
-        flat = Image.new("RGB", img.size, (255, 255, 255))
-        flat.paste(img, mask=img.getchannel("A"))
-        return flat
+        return backdrop.flatten(img)
     return img.convert("RGB")
 
 
-def _data_url(path: Path) -> str:
-    """A reference image as a base64 `data:` URL for the request body."""
+def _data_url(path: Path, weak_color: str = "white") -> str:
+    """A reference image as a base64 `data:` URL for the request body.
+
+    One with transparency, such as an image whose background was removed, is sent on
+    `weak_color`: models differ in what they put behind it, and black is common.
+    """
     media_type = _MEDIA_TYPES.get(path.suffix.lower())
     if media_type is None:
         raise ImageGenError(f"Unsupported reference image type: {path}")
-    return f"data:{media_type};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+    data = path.read_bytes()
+    if backdrop.see_through(data):
+        buffer = io.BytesIO()
+        with Image.open(io.BytesIO(data)) as img:
+            backdrop.flatten(ImageOps.exif_transpose(img), weak_color).save(buffer, "PNG")
+        media_type, data = "image/png", buffer.getvalue()
+    return f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
 
 
-def message_content(parts: Sequence[str | Path]) -> list[dict]:
+def message_content(parts: Sequence[str | Path], weak_color: str = "white") -> list[dict]:
     """The user message content for `parts`, checking the request layout first.
 
     Every image must come right after a text block that describes it, and
@@ -79,16 +94,47 @@ def message_content(parts: Sequence[str | Path]) -> list[dict]:
         if not isinstance(part, (str, Path)):
             raise ValueError(f"Malformed image request: unexpected part {part!r}.")
     return [
-        {"type": "image_url", "image_url": {"url": _data_url(p)}} if isinstance(p, Path) else {"type": "text", "text": p}
+        {"type": "image_url", "image_url": {"url": _data_url(p, weak_color)}} if isinstance(p, Path) else {"type": "text", "text": p}
         for p in parts
     ]
 
 
-def _download(url: str, client: httpx.Client) -> bytes:
+def post(url: str, body: dict, timeout: float = 300.0) -> dict:
+    """POST `body` to an OpenRouter endpoint with the user's key. Returns the JSON answer.
+
+    Raises `ImageGenError` for a missing key, a connection problem and an error answer.
+    """
+    model = body["model"]
+    key = config.api_key()
+    if not key:
+        raise ImageGenError(f"No OpenRouter key. Ask the user to run this in their own terminal, then draw again: "
+                            f"{config.key_command()} (it asks for the key and stores it). Do not ask for the key in the chat.")
+    headers = {"Authorization": f"Bearer {key}", "HTTP-Referer": config.APP_URL, "X-Title": config.APP_TITLE}
+    try:
+        r = httpx.post(url, headers=headers, json=body, timeout=timeout, follow_redirects=True)
+    except httpx.HTTPError as exc:
+        raise ImageGenError(f"{model} failed: no answer from OpenRouter ({exc!r})") from exc
+    if r.status_code >= 400:
+        raise ImageGenError(f"{model} failed ({r.status_code}): {r.text[:400]}", blocked=r.status_code in _BLOCK_STATUSES)
+    data = r.json()
+    if data.get("error"):
+        error = data["error"]
+        code = error.get("code") if isinstance(error, dict) else None
+        raise ImageGenError(f"{model} failed: {str(error)[:400]}", blocked=code in _BLOCK_STATUSES)
+    return data
+
+
+def cost(data: dict) -> float | None:
+    """The cost in credits an OpenRouter answer reports, or None."""
+    value = (data.get("usage") or {}).get("cost")
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def _download(url: str, timeout: float) -> bytes:
     """The bytes of a returned image, from a `data:` URL or over HTTP."""
     if url.startswith("data:"):
         return base64.b64decode(url.split(",", 1)[1])
-    r = client.get(url)
+    r = httpx.get(url, timeout=timeout, follow_redirects=True)
     r.raise_for_status()
     return r.content
 
@@ -99,48 +145,35 @@ def generate(
     aspect_ratio: str,
     seed: int,
     quality: str | None = None,
+    weak_color: str = "white",
+    image_size: str | None = None,
     timeout: float = 300.0,
 ) -> tuple[bytes, float | None]:
     """One image. Returns its bytes and the cost in credits (None when not reported).
 
     `parts` is the message content in order: a `str` is a text block, a
-    `Path` an attached image.
+    `Path` an attached image, sent on `weak_color` when it is transparent.
+    `aspect_ratio` and `image_size` are how `sizes.native` says to ask for a size.
 
     Raises `ImageGenError`; `blocked` tells a refusal from other failures.
     """
-    key = config.api_key()
-    if not key:
-        raise ImageGenError(f"No OpenRouter key. Ask the user to run this in their own terminal, then draw again: "
-                            f"{config.key_command()} (it asks for the key and stores it). Do not ask for the key in the chat.")
-    content = message_content(parts)
+    content = message_content(parts, weak_color)
     body: dict = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
-        "modalities": ["image", "text"],
+        "modalities": modalities(model),
         "image_config": {"aspect_ratio": aspect_ratio},
         "seed": seed,
         "usage": {"include": True},
     }
+    if image_size:
+        body["image_config"]["image_size"] = image_size
     if quality and is_openai(model):
         body["image_config"]["quality"] = quality
-    headers = {"Authorization": f"Bearer {key}", "HTTP-Referer": config.APP_URL, "X-Title": config.APP_TITLE}
-    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-        r = client.post(URL, headers=headers, json=body)
-        if r.status_code >= 400:
-            raise ImageGenError(
-                f"{model} failed ({r.status_code}): {r.text[:400]}",
-                blocked=r.status_code in _BLOCK_STATUSES,
-            )
-        data = r.json()
-        if data.get("error"):
-            error = data["error"]
-            code = error.get("code") if isinstance(error, dict) else None
-            raise ImageGenError(f"{model} failed: {str(error)[:400]}", blocked=code in _BLOCK_STATUSES)
-        message = ((data.get("choices") or [{}])[0]).get("message") or {}
-        found = message.get("images") or []
-        if not found:
-            said = (message.get("content") or "").strip()[:400]
-            raise ImageGenError(f"{model} returned no image. Model said: {said or '(nothing)'}", blocked=True)
-        image = _download(found[0]["image_url"]["url"], client)
-    cost = (data.get("usage") or {}).get("cost")
-    return image, float(cost) if isinstance(cost, (int, float)) else None
+    data = post(URL, body, timeout)
+    message = ((data.get("choices") or [{}])[0]).get("message") or {}
+    found = message.get("images") or []
+    if not found:
+        said = (message.get("content") or "").strip()[:400]
+        raise ImageGenError(f"{model} returned no image. Model said: {said or '(nothing)'}", blocked=True)
+    return _download(found[0]["image_url"]["url"], timeout), cost(data)

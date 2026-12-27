@@ -1,4 +1,4 @@
-"""The DejaDrew server from the checkout in argv[1], with the image call disabled.
+"""The DejaDrew server from the checkout in argv[1], with the image and background removal calls disabled.
 
 A draw that is not in the cache fails, so a run can neither bill nor send anything.
 """
@@ -14,5 +14,5 @@ def _refuse(*_args, **_kwargs):
     raise imagegen.ImageGenError("Image generation is disabled in this test. Do not try again.")
 
 
-imagegen.generate = _refuse
+imagegen.generate = imagegen.post = _refuse  # post: background removal
 server.serve()

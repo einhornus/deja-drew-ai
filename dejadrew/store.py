@@ -1,8 +1,9 @@
-"""`<root>/.dejadrew/cache.sqlite`: image cache, draw log, scores and spend.
+"""`<root>/.dejadrew/cache.sqlite`: image cache, draw log, cut-outs, scores and spend.
 
     images  cache key -> raw model bytes
     draws   one row per draw or edit call, ok or blocked, with its cost
             (0 for a cache hit, null when OpenRouter did not report it)
+    cutouts key of an image -> the same image with its background removed, and what that cost
     scores  the scores the agent gave one drawn image (`draw` is its row in draws), and whether it passed
 """
 
@@ -20,6 +21,7 @@ from .config import STATE_DIR
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS images (key TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS cutouts (key TEXT PRIMARY KEY, data BLOB NOT NULL, cost REAL, time REAL);
 CREATE TABLE IF NOT EXISTS draws (
     id INTEGER PRIMARY KEY, target TEXT, kind TEXT, seed INTEGER, key TEXT,
     input_hash TEXT, prompt TEXT, instruction TEXT, time REAL, cost REAL,
@@ -112,6 +114,17 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO images VALUES (?, ?)", (key, data))
         self.db.commit()
 
+    # cut-outs
+    def cutout(self, key: str) -> bytes | None:
+        """The stored cut-out for `key`, or None."""
+        row = self.db.execute("SELECT data FROM cutouts WHERE key = ?", (key,)).fetchone()
+        return row["data"] if row else None
+
+    def put_cutout(self, key: str, data: bytes, cost: float | None) -> None:
+        """Store a cut-out and what it cost."""
+        self.db.execute("INSERT OR REPLACE INTO cutouts VALUES (?, ?, ?, ?)", (key, data, cost, time.time()))
+        self.db.commit()
+
     # draws
     def log_draw(self, target, kind, seed, key, input_hash, prompt, instruction, cost, cached, status,
                  message=None) -> int:
@@ -146,14 +159,16 @@ class Store:
         return self.db.execute("SELECT * FROM draws WHERE target = ? ORDER BY id", (target,)).fetchall()
 
     def spend(self) -> dict:
-        """Total cost and draw counts of the whole store."""
+        """Total cost (draws and background removals) and the counts of the whole store."""
         row = self.db.execute(
             "SELECT COUNT(*) AS draws, COALESCE(SUM(cached = 0), 0) AS billed,"
             " COALESCE(SUM(cost), 0) AS cost FROM draws"
         ).fetchone()
         unknown = self.db.execute("SELECT COUNT(*) FROM draws WHERE cached = 0 AND cost IS NULL").fetchone()[0]
-        return {"cost": round(row["cost"], 6), "draws": row["draws"], "billed_draws": row["billed"],
-                "billed_without_cost": unknown}
+        cut = self.db.execute("SELECT COUNT(*) AS n, COALESCE(SUM(cost), 0) AS cost, COALESCE(SUM(cost IS NULL), 0) AS"
+                              " unknown FROM cutouts").fetchone()
+        return {"cost": round(row["cost"] + cut["cost"], 6), "draws": row["draws"], "billed_draws": row["billed"],
+                "bg_removals": cut["n"], "billed_without_cost": unknown + cut["unknown"]}
 
     # scores
     def put_scores(self, target: str, seed: int, input_hash: str, scores: dict, accepted: bool,

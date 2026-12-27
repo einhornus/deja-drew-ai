@@ -26,12 +26,16 @@ the same as the gray result while the hue and saturation stay. Pixels that
 stroke widening darkens take their tint from the ink around them. A colour
 picture on dark paper is not inverted; it is left unchanged.
 
+A cut-out (an RGBA image, its background already removed) is restyled as it
+looks on white. White is then the known paper, so nothing is estimated from
+the corners or inverted. The alpha stays exactly as it was: strokes at the
+silhouette are not thinned from outside, and nothing grows beyond it.
+
 All lengths are in pixels at `ref_width` and rescale with the image width.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -44,10 +48,11 @@ from skimage.morphology import skeletonize
 
 @dataclass(frozen=True)
 class DrawingStyle:
-    """Target look for normalization; the fields of normalization.json.
+    """Target look for normalization.
 
-    `measure` fills in `stroke_width`, `line_values` and `wash_values` from a
-    reference drawing; the other fields are tuning knobs with safe defaults.
+    `measure` reads `stroke_width`, `line_values` and `wash_values` from the reference
+    drawing each time an image is normalized. The other fields are constants of the
+    method, the same for every style. Nothing here is stored in a style folder.
     """
 
     # Paper.
@@ -86,6 +91,27 @@ _LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
 
 # Corners whose channels differ by more than this are scenery, not paper.
 _MAX_PAPER_TINT = 0.12
+
+# A picture is monochrome when 99.9% of its pixels differ less than this between channels.
+# Scans of pencil, ink and chalk stay under 0.19, colour works start above 0.3.
+_MONOCHROME_CHROMA = 0.2
+# Paper more tinted than this is a coloured ground.
+_MAX_TONED_PAPER = 0.3
+# An image is a cut-out when more than this share of it is fully transparent.
+_MIN_CLEARED = 0.01
+
+
+def is_cut_out(img: Image.Image) -> bool:
+    """True when a visible part of `img` is fully transparent: its background was removed."""
+    if "A" not in img.getbands() and "transparency" not in img.info:
+        return False
+    cleared = img.convert("RGBA").getchannel("A").histogram()[0]
+    return cleared > _MIN_CLEARED * img.width * img.height
+
+
+def _is_cut_out_file(path: Path) -> bool:
+    with Image.open(path) as img:
+        return is_cut_out(img)
 
 
 def _load(path: Path, monochrome: bool = True) -> np.ndarray | None:
@@ -348,28 +374,43 @@ def recolor(
     return np.clip(style.bg - tint * dark_after[..., None], 0.0, 1.0).astype(np.float32)
 
 
-def apply_array(img: np.ndarray, style: DrawingStyle, *, monochrome: bool = True) -> np.ndarray:
-    """Restyle a (h, w) gray image, or with `monochrome=False` a (h, w, 3) RGB one."""
+def apply_array(img: np.ndarray, style: DrawingStyle, *, monochrome: bool = True,
+                alpha: np.ndarray | None = None) -> np.ndarray:
+    """Restyle a (h, w) gray image, or with `monochrome=False` a (h, w, 3) RGB one.
+
+    `alpha` (h, w) is given for a cut-out: `img` then shows it on white.
+    """
     if monochrome:
         if img.ndim == 3:
             img = _luma(img)
-        dark = _restyle(normalize_background(img, style), style)
+        dark = _restyle(img if alpha is not None else normalize_background(img, style), style, alpha)
         return np.clip(snap_to_white(style.bg - dark, style), 0.0, 1.0).astype(np.float32)
 
     if img.ndim == 2:
         img = np.repeat(img[..., None], 3, axis=-1)
-    rgb = normalize_background_color(img, style)
+    rgb = img if alpha is not None else normalize_background_color(img, style)
     if rgb is None:  # dark paper
         return img.astype(np.float32)
     g = _luma(rgb)
-    dark = _restyle(g, style)
+    dark = _restyle(g, style, alpha)
     scale = g.shape[1] / style.ref_width
     out = recolor(rgb, np.clip(style.bg - g, 0.0, 1.0), dark, style, scale)
     return np.clip(snap_to_white(out, style), 0.0, 1.0).astype(np.float32)
 
 
-def _restyle(g: np.ndarray, style: DrawingStyle) -> np.ndarray:
-    """Restyled darkness of a gray image whose paper is already `style.bg`."""
+def _inside(alpha: np.ndarray, style: DrawingStyle, scale: float) -> np.ndarray:
+    """1 inside a cut-out, 0 on its rim, as wide as thinning can reach.
+
+    Thinning the outline from outside would leave opaque white pixels at the silhouette:
+    a halo on anything but white.
+    """
+    reach = int(np.ceil(style.max_width_change / 2.0 * scale)) + 1
+    padded = cv2.copyMakeBorder((alpha >= 1.0).astype(np.uint8), reach, reach, reach, reach, cv2.BORDER_REPLICATE)
+    return cv2.erode(padded, _disk(reach))[reach:-reach, reach:-reach].astype(np.float32)
+
+
+def _restyle(g: np.ndarray, style: DrawingStyle, alpha: np.ndarray | None = None) -> np.ndarray:
+    """Restyled darkness of a gray image whose paper is already `style.bg`. `alpha` as in `apply_array`."""
     scale = g.shape[1] / style.ref_width
     wash, line = split_layers(g, style, scale)
 
@@ -382,7 +423,7 @@ def _restyle(g: np.ndarray, style: DrawingStyle) -> np.ndarray:
         if goal > src_w:
             guard = 1.0 - _smoothstep(*style.density_guard, stats.coverage)
         else:
-            guard = np.ones_like(line)
+            guard = np.ones_like(line) if alpha is None else _inside(alpha, style, scale)
         line = change_width(line, (goal - src_w) * scale, guard.astype(np.float32))
 
         after = line_stats(line, style, scale) or stats
@@ -400,13 +441,14 @@ def _restyle(g: np.ndarray, style: DrawingStyle) -> np.ndarray:
 
 # --- Style measurement ------------------------------------------------------
 
-def measure(path: Path, base: DrawingStyle | None = None) -> DrawingStyle:
+def measure(path: Path) -> DrawingStyle:
     """Read stroke width, line core darkness and wash tone from one reference."""
-    base = base or DrawingStyle()
+    base = DrawingStyle()
     gray = _load(path)
     if gray is None:
         raise OSError(f"Could not read {path}")
-    gray = normalize_background(gray, base)
+    if not _is_cut_out_file(path):  # the paper of a cut-out is white already
+        gray = normalize_background(gray, base)
     scale = gray.shape[1] / base.ref_width
     wash, line = split_layers(gray, base, scale)
     stats = line_stats(line, base, scale)
@@ -421,70 +463,45 @@ def measure(path: Path, base: DrawingStyle | None = None) -> DrawingStyle:
     )
 
 
-def average(styles: Sequence[DrawingStyle]) -> DrawingStyle:
-    """Mean of the measured fields. Knobs come from the first style."""
-    if not styles:
-        raise ValueError("no styles to average")
-    first = styles[0]
-    if any(
-        s.ref_width != first.ref_width
-        or len(s.line_values) != len(first.line_values)
-        or len(s.wash_values) != len(first.wash_values)
-        for s in styles
-    ):
-        raise ValueError("styles must share ref_width and quantile counts")
-    return replace(
-        first,
-        stroke_width=round(float(np.mean([s.stroke_width for s in styles])), 3),
-        line_values=tuple(round(float(v), 3) for v in np.mean([s.line_values for s in styles], axis=0)),
-        wash_values=tuple(round(float(v), 3) for v in np.mean([s.wash_values for s in styles], axis=0)),
-    )
-
-
 # --- In-memory helpers used by the MCP server ---------------------------------
 
 def apply_image(img: Image.Image, style: DrawingStyle, *, monochrome: bool) -> Image.Image:
-    """Restyle a PIL image and return the result as RGB."""
+    """Restyle a PIL image and return the result as RGB, or a cut-out (RGBA) as RGBA with the same alpha."""
+    if img.mode == "RGBA":
+        return _apply_cut_out(img, style, monochrome)
     rgb = np.asarray(img.convert("RGB")).astype(np.float32) / np.float32(255.0)
     out = apply_array(_luma(rgb) if monochrome else rgb, style, monochrome=monochrome)
     unit = (np.clip(out, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
     return Image.fromarray(unit).convert("RGB")
 
 
-def guess_monochrome(path: Path) -> bool:
-    """True when almost no pixel carries visible colour."""
+def _apply_cut_out(img: Image.Image, style: DrawingStyle, monochrome: bool) -> Image.Image:
+    """Restyle a cut-out as it looks on white, then take the white out of its soft edges again."""
+    rgba = np.asarray(img).astype(np.float32) / np.float32(255.0)
+    alpha = rgba[..., 3]
+    soft = alpha[..., None]
+    out = apply_array(1.0 - soft * (1.0 - rgba[..., :3]), style, monochrome=monochrome, alpha=alpha)
+    if out.ndim == 2:
+        out = np.repeat(out[..., None], 3, axis=-1)
+    colour = np.where(soft > 0, 1.0 - (1.0 - out) / np.maximum(soft, 1e-3), 1.0)
+    result = np.empty_like(np.asarray(img))
+    result[..., :3] = (np.clip(colour, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+    result[..., 3] = np.asarray(img)[..., 3]
+    return Image.fromarray(result)
+
+
+def is_monochrome(path: Path) -> bool:
+    """True when almost no pixel carries visible colour, the tint of old or toned paper aside."""
     rgb = _load(path, monochrome=False)
     if rgb is None:
         raise OSError(f"Could not read {path}")
+    if _is_cut_out_file(path):
+        paper = np.ones(3, dtype=np.float32)
+    else:
+        paper = np.array([estimate_background(rgb[..., c]) for c in range(3)], dtype=np.float32)
+    if paper.max() - paper.min() > _MAX_TONED_PAPER:
+        return False
+    if paper.min() > 0.2:  # not black paper
+        rgb = np.clip(rgb / paper, 0.0, 1.0)
     chroma = rgb.max(axis=-1) - rgb.min(axis=-1)
-    return float(np.percentile(chroma, 99)) < 0.08
-
-
-def make_transparent(img: Image.Image, tolerance: float = 0.08, feather: int = 2) -> Image.Image:
-    """RGBA copy of `img` whose background colour is transparent.
-
-    The background is the colour of the border; only the paper connected to
-    the border is cleared, so light areas inside the subject stay opaque. In
-    a thin ring around the cleared area, the paper is un-blended from each
-    pixel (colour to alpha), so anti-aliased edges carry no halo.
-    """
-    rgb = np.asarray(img.convert("RGB")).astype(np.float32) / np.float32(255.0)
-    border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
-    paper = np.median(border, axis=0).astype(np.float32)
-    dist = np.abs(rgb - paper).max(axis=-1)
-    near = (dist < tolerance).astype(np.uint8)
-    _, labels = cv2.connectedComponents(near, connectivity=4)
-    edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
-    bg = np.isin(labels, edge[edge != 0]) & (near == 1)
-    size = 2 * feather + 1
-    ring = cv2.dilate(bg.astype(np.uint8), np.ones((size, size), np.uint8)).astype(bool) & ~bg
-
-    alpha = np.ones(dist.shape, np.float32)
-    alpha[bg] = 0.0
-    denom = np.maximum(np.where(rgb < paper, paper, 1.0 - paper), 1e-3)
-    soft = np.clip((np.abs(rgb - paper) / denom).max(axis=-1), 0.0, 1.0)
-    alpha[ring] = soft[ring]
-    unblended = np.clip(paper + (rgb - paper) / np.maximum(alpha, 1e-3)[..., None], 0.0, 1.0)
-    colour = np.where(ring[..., None], unblended, rgb)
-    rgba = np.dstack([colour, alpha])
-    return Image.fromarray((rgba * 255.0 + 0.5).astype(np.uint8), mode="RGBA")
+    return float(np.percentile(chroma, 99.9)) < _MONOCHROME_CHROMA

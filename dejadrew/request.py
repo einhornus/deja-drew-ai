@@ -26,9 +26,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import project
+from . import backdrop, project, sizes
 from .project import Item
-from .style import Style, aspect_ratio
+from .style import Style
 
 RULES = (
     "No text of any kind anywhere in the image: no letters, words, numbers, "
@@ -101,11 +101,9 @@ class Request:
     parts: list[Part]  # text blocks and images, in send order
     images: list[tuple[str, Path]]  # (title, path), in attach order
     size: tuple[int, int]
+    native: sizes.Native  # how to ask the model for that size
     input_hash: str  # what the item is drawn from: no seed, no edit
-
-    @property
-    def aspect_ratio(self) -> str:
-        return aspect_ratio(*self.size)
+    weak_color: str = "white"  # what transparent images are sent on
 
     @property
     def text(self) -> str:
@@ -113,14 +111,16 @@ class Request:
         return render(self.parts)
 
     def cache_key(self, seed: int) -> str:
-        return _hash(self.model, self.quality, self.parts, self.size, seed)
+        return _hash(self.model, self.quality, self.parts, self.size, seed, self.weak_color)
 
     def describe(self) -> dict:
         return {
             "model": self.model,
             "quality": self.quality,
             "size": {"width": self.size[0], "height": self.size[1]},
-            "aspect_ratio": self.aspect_ratio,
+            "aspect_ratio": self.native.aspect_ratio,
+            "image_size": self.native.tier,
+            "weak_color": self.weak_color,
             "images": [{"image": n, "label": label, "path": str(p)} for n, (label, p) in enumerate(self.images, 1)],
             "text": self.text,
             "input_hash": self.input_hash,
@@ -154,6 +154,7 @@ def style_image(project_root: Path, style: Style, it: Item) -> Path:
 
 def build(project_root: Path, style: Style, it: Item, instruction: str | None = None) -> Request:
     """The request for `it`. With `instruction`, an edit of its current image."""
+    style = project.styled(project_root, style, it.dir)
     groups: dict[str, list[Ref]] = {
         "style": [(*STYLE_REF, style_image(project_root, style, it))],
         "background": [],
@@ -168,7 +169,7 @@ def build(project_root: Path, style: Style, it: Item, instruction: str | None = 
         groups[element.kind].append((title, ELEMENT_NOTES[element.kind], element.image))
     if it.sketch.is_file():
         groups["sketch"].append((*SKETCH_REF, it.sketch))
-    return _request(style, it.kind, _content(it), groups, project.size(project_root, style, it), instruction, it.image)
+    return _request(style, it.kind, _content(it), groups, instruction, it.image)
 
 
 def sample(style: Style, subject: str) -> Request:
@@ -176,7 +177,7 @@ def sample(style: Style, subject: str) -> Request:
     if not subject.strip():
         raise ValueError("subject is empty")
     groups = {"style": [(*STYLE_REF, style.reference)]}
-    return _request(style, "sample", f"# Subject to draw\n{subject.strip()}", groups, (style.width, style.height))
+    return _request(style, "sample", f"# Subject to draw\n{subject.strip()}", groups)
 
 
 def _content(it: Item) -> str:
@@ -195,14 +196,15 @@ def _request(
     kind: str,
     content: str,
     groups: dict[str, list[Ref]],
-    size: tuple[int, int],
     instruction: str | None = None,
     current: Path | None = None,
 ) -> Request:
     """Order the image groups, assemble the parts, and apply the edit and the image cap."""
     refs = [ref for group in style.reference_order for ref in groups.get(group, [])]
     parts = _parts(style, kind, refs, content)
-    input_hash = _hash(style.model, style.quality, parts, size)
+    size = (style.width, style.height)
+    native = sizes.native(style.model, *size)
+    input_hash = _hash(style.model, style.quality, parts, size, weak_color=style.weak_color)
     if instruction is not None:
         if not instruction.strip():
             raise ValueError("instruction is empty")
@@ -218,7 +220,7 @@ def _request(
             f"{style.max_reference_images}. Drop {len(images) - style.max_reference_images}: remove "
             f"elements from elements.json or the sketch, or raise max_reference_images. Attached: {listed}"
         )
-    return Request(style.model, style.quality, parts, images, size, input_hash)
+    return Request(style.model, style.quality, parts, images, size, native, input_hash, style.weak_color)
 
 
 def _parts(style: Style, kind: str, refs: list[Ref], content: str) -> list[Part]:
@@ -253,13 +255,25 @@ def _parts(style: Style, kind: str, refs: list[Ref], content: str) -> list[Part]
     return parts
 
 
-def _hash(model, quality, parts, size, seed=None) -> str:
-    """SHA-256 over the model, quality, parts (text, and image bytes in place), size and (optionally) the seed."""
+def _hash(model, quality, parts, size, seed=None, weak_color="white") -> str:
+    """SHA-256 over the model, quality, parts (text, and image bytes in place), size and (optionally) the seed.
+
+    A transparent image also counts what it is sent on, unless that is white: the hashes of
+    images drawn before there was a choice stay the same.
+    """
+    on = backdrop.key(weak_color)
+
+    def image(path: Path) -> dict:
+        entry = {"image": hashlib.sha256(path.read_bytes()).hexdigest()}
+        if on != backdrop.WHITE and backdrop.see_through(path):
+            entry["on"] = on
+        return entry
+
     payload = {
         "model": model,
         "quality": quality,
         "parts": [
-            {"image": hashlib.sha256(p.read_bytes()).hexdigest()} if isinstance(p, Path) else {"text": p}
+            image(p) if isinstance(p, Path) else {"text": p}
             for p in parts
         ],
         "size": list(size),

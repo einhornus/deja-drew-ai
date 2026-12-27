@@ -88,18 +88,25 @@ sketch. A variant (another outfit, an older version) is a separate element (`fox
 
 ## Monochrome styles
 
-When the style's `normalization.json` has `"is_monochrome": true`, element and scene
-prompts must suit a monochromatic image: name no colours or hues, describe shape, light
-and dark, and texture only.
+When `get_style` shows `"monochrome": true` (the style's reference has no colour), element
+and scene prompts must suit a monochromatic image: name no colours or hues, describe shape,
+light and dark, and texture only.
 
 ## No text
 
 Never ask for text in an image: no titles, captions, speech bubbles, signs or labels.
 Image models draw text badly, and the request forbids it anyway. Add text afterwards.
 
-The exception is a style whose `normalization.json` sets `"no_text": false`: the request
-then does not forbid text, and a prompt may ask for short text, quoted exactly as it
-should read.
+The exception is an image whose `output.json` settings have `"no_text": false` (from the
+style, or overridden for its board or itself): the request then does not
+forbid text, and a prompt may ask for short text, quoted exactly as it should read.
+
+## Background removal
+
+When the `output.json` settings of an image have `"bg_removal": true`, its background is
+made transparent after it is drawn. Only the main subject stays: lettering, scenery and
+loose small things around it may be cleared too. Describe the subject only: no setting, ground,
+sky or cast shadow, and keep the whole subject inside the frame.
 
 ## Refusals
 

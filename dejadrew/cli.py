@@ -1,7 +1,6 @@
 """Command line.
 
     dejadrew serve                  run the MCP server on stdio
-    dejadrew measure <image>...     normalization constants for a style
     dejadrew status <project>       item states and spend of a project
     dejadrew key                    store the OpenRouter key for every agent
 """
@@ -12,10 +11,8 @@ import argparse
 import getpass
 import json
 import sys
-from pathlib import Path
 
-from . import config, normalize, quality
-from . import style as styles
+from . import config, quality
 
 
 def _serve(_args: argparse.Namespace) -> int:
@@ -23,16 +20,6 @@ def _serve(_args: argparse.Namespace) -> int:
     from .server import serve
 
     serve()
-    return 0
-
-
-def _measure(args: argparse.Namespace) -> int:
-    """Print normalization.json constants measured from one or more images."""
-    paths = [Path(p) for p in args.images]
-    measured = [normalize.measure(p) for p in paths]
-    out = styles.measured(normalize.average(measured) if len(measured) > 1 else measured[0])
-    out["is_monochrome"] = all(normalize.guess_monochrome(p) for p in paths)
-    print(json.dumps(out, indent=2))
     return 0
 
 
@@ -57,9 +44,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dejadrew", description="Consistent image assets, as an MCP server.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve", help="run the MCP server on stdio").set_defaults(run=_serve)
-    p = sub.add_parser("measure", help="measure reference drawings for normalization.json")
-    p.add_argument("images", nargs="+", help="one or more images; several are averaged")
-    p.set_defaults(run=_measure)
     p = sub.add_parser("status", help="item states and spend of a project")
     p.add_argument("project")
     p.set_defaults(run=_status)

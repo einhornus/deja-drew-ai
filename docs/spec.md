@@ -12,7 +12,7 @@ Responsibilities split like this:
 | Who | Does |
 |---|---|
 | **Agent** | Writes and edits every prompt. Decides what to draw and when. Runs quality control by looking at each image and scoring it with the templates this server provides. Decides between redraw, edit and rollback. |
-| **Server** | Keeps the project files. Builds the image request deterministically. Makes the image-generation call (the only AI call it makes). Normalizes images. Caches images. Applies the quality gate deterministically. Tracks status, history and spend. |
+| **Server** | Keeps the project files. Builds the image request deterministically. Makes the image-generation call and the background removal call (the only AI calls it makes). Normalizes images. Caches images. Applies the quality gate deterministically. Tracks status, history and spend. |
 
 The server makes no LLM calls. Every rule and template the agent needs is an MCP
 resource it reads.
@@ -91,8 +91,7 @@ my_project/
   style/
     prompt.md              style paragraph sent with every request
     model.json
-    size.json
-    normalization.json
+    output.json
     quality.json
     reference.png          the style in general
   key_art/                 optional; drawn after its elements, before any scene
@@ -112,12 +111,12 @@ my_project/
       image.png
   boards/
     board1/
-      size.json            optional; overrides style/size.json for this board
+      output.json          optional; overrides style/output.json for this board
       scene1/
         prompt.md          scene content
         elements.json      ["fox", "forest"]
         sketch.png         optional
-        size.json          optional; overrides the board and style size
+        output.json        optional; overrides the board and the style
         image.png
   .dejadrew/
     cache.sqlite           image cache, draw log, scores, spend
@@ -134,7 +133,7 @@ path of a drawable item relative to the project: `key_art`, `elements/fox` or
 `model.json`:
 ```json
 {
-  "model": "google/gemini-3-pro-image",
+  "model": "google/gemini-nano-banana-2.1",
   "quality": null,
   "max_reference_images": 8,
   "reference_order": ["style", "background", "character", "sketch"]
@@ -148,31 +147,45 @@ path of a drawable item relative to the project: `key_art`, `elements/fox` or
   images differently, so the order is set per model. For an edit, the image being edited
   is always attached first, before these groups.
 
-`size.json`: `{"width": 1280, "height": 720}`. The request asks for the nearest aspect
-ratio OpenRouter accepts, and the PNG is cropped to the exact size. A
-`size.json` in a board or scene folder overrides it. The deepest file wins: scene, then
-board, then style. Elements and key art always use the style size.
-
-`normalization.json`:
+`output.json`: the size, three switches and two colours.
 ```json
 {
-  "enabled": true,
-  "is_monochrome": true,
-  "transparent": false,
+  "width": 1376,
+  "height": 768,
+  "normalization": true,
   "no_text": true,
-  "bg": 1.0,
-  "stroke_width": 2.1,
-  "line_values": [0.2, 0.35, 0.5],
-  "wash_values": [0.7, 0.8, 0.9],
-  "ref_width": 1280
+  "bg_removal": false,
+  "weak_color": "white",
+  "strong_color": "magenta"
 }
 ```
-* The keys are those of `normalize.DrawingStyle`, and `measure` fills them in.
-* `is_monochrome` also tells the prompting rules to avoid colour words.
-* `transparent: true` makes the background colour transparent (alpha) after
-  normalization, for sprites, stickers and UI assets.
+* `width`, `height`: a size the model draws by itself (`sizes.py`, listed in `MODELS.md`). No
+  image is ever enlarged, shrunk or cropped. Another size, or a model that is not listed, is an
+  error that names the sizes the model has, before anything is paid.
+* `normalization` (default false) pulls every image toward the look of `reference.png`. The
+  look (stroke width, line and wash values) is measured from it each time an image is
+  normalized, and never stored.
 * `no_text` (default true) adds the no-text rule (`request.RULES`) to every request. Set
   it to false for a style whose images may carry text (comics, signs, UI mock-ups).
+* `bg_removal` (default false) makes the background of every image transparent (alpha),
+  key art and places included, before normalization, with a background removal model on OpenRouter (about $0.01 per image), for styles that need no background: game sprites, stickers and UI assets. `create_style` cuts out
+  `reference.png` too. No model is sent transparency.
+* `weak_color` (default `white`): what a transparent image is sent on when it is a reference for
+  another draw, and the first panel of the picture the agent scores. A colour name, a hex value,
+  or `checkboard` for a checkboard pattern.
+* `strong_color` (default `magenta`): the second panel of that picture. A colour name or a hex
+  value, different from `weak_color`.
+
+The style's file sets the size and, where they differ from the defaults, the others. An
+`output.json` in the folder of a board, a scene, an element or the key art holds only the
+settings it changes. Every setting follows one rule: the deepest file that has it wins, so
+item, then board (for a scene), then style. A size or `no_text` that changes makes the images
+it reaches stale; `normalization` and `bg_removal` are applied after the model and do not,
+until a restored element or key art gives its scenes a new reference image. `weak_color` makes
+the images drawn from transparent references stale, `strong_color` none.
+
+Whether the style is monochrome is read from `reference.png`. It decides whether images are
+normalized to gray, and tells the prompting rules to avoid colour words.
 
 `quality.json`:
 ```json
@@ -244,22 +257,25 @@ it is attached, and the list of images without drawing, so the agent can check t
   * `images`: key → raw model bytes;
   * `draws`: target, seed, key, input hash, the content prompt (and edit instruction),
     time, cost, status (ok or blocked);
+  * `cutouts`: hash of an image → the image with its background removed, and the cost;
   * `scores`: target, seed, scores, accepted.
 * **Rollback**: `restore_image` makes any earlier draw or edit `image.png` again from the
-  stored bytes, for free. `get_history` lists them with their `draw` numbers. When the
+  stored bytes, for free (a background not removed from it before is billed). `get_history` lists them with their `draw` numbers. When the
   prompt has changed since, the restored image shows as stale until that prompt is set again.
 * A repeated call for the same key while the first is still running waits for it instead of
   paying again.
-* The cache stores the raw image. The server then crops it to size, normalizes it (when
-  `normalization.json` is enabled) and writes `image.png`. A PNG text chunk records the
-  input hash, the seed and `normalized=1`, so an image is never normalized twice.
+* The cache stores the raw image. The server then removes its background (when
+  `bg_removal` is on), normalizes it (when `normalization` is on) and writes
+  `image.png`. PNG text chunks record the input hash, the seed, `normalized` and
+  `bg_removed`, so an image is never normalized twice.
   `image.png` is always the most recent draw of that target.
 * **Refusals.** When the image model refuses the request, the tool returns
   `{"status": "blocked", "message": ...}` instead of an error. The agent rewords
   `prompt.md` (by suggestion and mood, see the prompting rules) and draws again.
   Errors for auth, credit or server problems are raised as tool errors.
 * **Spend.** The cost of each draw comes from OpenRouter usage accounting when it is
-  available, and is logged in `draws`.
+  available, and is logged in `draws`. Background removals are logged in `cutouts` and count
+  in the project spend.
 
 ## 6. MCP tools
 
@@ -278,8 +294,7 @@ title and hints: read-only, may replace files, or may cost money.
 |---|---|
 | `list_styles()` | The ready-made styles, usable by name in `get_style` and `create_project`. |
 | `get_style(style_path)` | Returns the parsed, validated style. |
-| `create_style(path, prompt, width, height, model, quality, reference_image, normalization?, quality_rules?)` | Writes and validates a style folder. Missing normalization or quality settings get defaults. |
-| `measure(image_path)` | Returns normalization constants and a monochrome guess measured from an image (`normalize.measure`). |
+| `create_style(path, prompt, width, height, model, quality, reference_image, normalization?, no_text?, bg_removal?, weak_color?, strong_color?, quality_rules?)` | Writes and validates a style folder. Missing output or quality settings get defaults. With `bg_removal`, removes the background of the reference (about $0.01). |
 | `draw_style_sample(style_path, subject, seed)` | Draws a test subject in the style into `<style>/samples/`, to try a style before using it. Returns the image inline. |
 
 **Project and items**
@@ -288,13 +303,14 @@ title and hints: read-only, may replace files, or may cost money.
 | `create_project(path, style_path)` | Copies the style into `path/style` and creates the folders. Returns the project summary. |
 | `set_key_art(project, prompt, elements)` | Writes `key_art/prompt.md` and `elements.json`. At least one element; unknown element names are an error. Draws nothing. |
 | `add_element(project, name, type, prompt)` | Writes `meta.json` and `prompt.md`. `type` is `character` or `background`. Draws nothing. |
-| `add_board(project, name, width?, height?)` | Creates the board folder. When a size is given, also writes its `size.json`. |
-| `add_scene(project, board, scene, prompt, elements, width?, height?)` | Writes `prompt.md` and `elements.json`. When a size is given, also writes its `size.json`. Unknown element names are an error. Draws nothing. |
+| `add_board(project, name, width?, height?, normalization?, no_text?, bg_removal?, weak_color?, strong_color?)` | Creates the board folder. Settings given go to its `output.json`. |
+| `add_scene(project, board, scene, prompt, elements, width?, height?, normalization?, no_text?, bg_removal?, weak_color?, strong_color?)` | Writes `prompt.md` and `elements.json`. Settings given go to its `output.json`. Unknown element names are an error. Draws nothing. |
 | `set_sketch(project, target, image_path)` | Copies the image to `<target>/sketch.png`. An empty path removes the sketch. |
 | `preview_request(project, target)` | Returns the assembled request (section 4). Draws nothing. |
 
-**Drawing.** Each draw or edit normalizes its output automatically and returns:
-* the image, inline (MCP image content), so the agent can see it;
+**Drawing.** Each draw or edit post-processes its output as the `output.json` settings ask and returns:
+* the image, inline (MCP image content), so the agent can see it; one with a removed background
+  on `weak_color` and on `strong_color`, with a `view` note;
 * its path, the seed and the attempt number for this target;
 * the criteria to score, each with its threshold, what to judge and the files to compare against.
 
@@ -305,7 +321,8 @@ title and hints: read-only, may replace files, or may cost money.
 | `draw_scene(project, board, scene, seed)` | Draws the scene's `image.png`. |
 | `edit_key_art(project, instruction, seed)` / `edit_element(project, name, instruction, seed)` / `edit_scene(project, board, scene, instruction, seed)` | Image-to-image: the current `image.png` plus the fix instruction, with the same references. The agent decides between an edit and a redraw. |
 | `restore_image(project, target, draw)` | Brings an earlier draw or edit back as `image.png`, without a model call. |
-| `normalize(project, image_path)` | Normalizes an image the server did not draw (imported), using the project style. |
+| `normalize(project, image_path)` | Removes the background of an image the server did not draw (imported) and normalizes it, as the `output.json` settings ask: those of the item whose folder holds it, else the style's. |
+| `view_image(project, image_path)` | Returns the picture to score an image file from: a transparent one on `weak_color` and on `strong_color`, any other as it is. Writes nothing. |
 
 Guard: when the project has `key_art/prompt.md` but no `key_art/image.png`, the scene
 draw and edit tools refuse and tell the agent to run `draw_key_art` first.
@@ -366,7 +383,7 @@ it relies on.
   * find references into `references/` and pick the best by looks, fit to the style and how
     easily the model can draw it;
   * write a style paragraph that names no subject;
-  * run `measure` for the normalization constants, pick the size, the model and thresholds;
+  * set the output switches, pick the size, the model and thresholds;
   * redraw the reference with the model;
   * draw several different scenes with `draw_style_sample`;
   * run the improvement loop: find the issues (above all an AI feel), change one thing, redraw,
@@ -387,7 +404,8 @@ it relies on.
     * pick an iconic moment for the key art that showcases the main elements.
   * Refusals: retell the same moment by suggestion and mood; avoid violence, gore, sexual
     content, minors in danger, real people and trademarked characters.
-  * No colour words when `is_monochrome` is set. No text in images.
+  * No colour words when the style is monochrome. No text in images unless `no_text` is false.
+    With `bg_removal`, describe the subject only.
   * Props and variants are separate elements or are handled by prompt or sketch.
 
 There are no MCP prompts and no workflow-specific tools: the agent reads the guides and

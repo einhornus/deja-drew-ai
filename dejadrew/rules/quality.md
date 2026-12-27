@@ -3,6 +3,8 @@
 Score every image a draw or edit returns, then call `check_quality`. The draw result
 lists the criteria to score for that image, in order, each with its `threshold` and the
 files to compare against (`against`). Look at those files, not at your memory of them.
+Open the transparent ones (images whose background was removed) with `view_image`: a viewer
+may put black behind them, which hides dark lines.
 
 ## How to score a criterion
 
@@ -142,8 +144,14 @@ Checklist (reasoning), region by region (main subject, other figures, background
 
 * Artefacts: extra or missing fingers, melted or fused hands, extra or missing limbs,
   wrong facial features, bodies merging into each other or into objects, smeared detail,
-  tiling, seams, and any text, letters or pseudo-writing (when the style sets
+  tiling, seams, and any text, letters or pseudo-writing (when `output.json` sets
   `"no_text": false`, only text the prompt did not ask for, or garbled text).
+* Cut-out, when `output.json` sets `"bg_removal": true`: leftover patches of background, holes in
+  the subject, parts of it cut away, a halo along its edge. The draw and
+  `view_image` show such an image twice, on the `weak_color` (white by default) and on the
+  `strong_color` (magenta by default) of `output.json`: look for these on the strong colour, and
+  judge everything else, in every criterion, on the weak one. The missing background, either
+  backdrop (a checkboard pattern too) and the second copy are not defects.
 * AI look: plastic or airbrushed skin, glossy over-rendered surfaces, generic symmetric
   faces, glow, haze everywhere, meaningless ornament, uniform polish with no visible hand
   or medium.

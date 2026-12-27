@@ -7,10 +7,10 @@ shares the same characters and backgrounds and is drawn in the same style.
 The agent writes every prompt, looks at every image, scores it with the templates the server
 provides, and decides whether to redraw, edit or roll back. The server keeps the project files,
 builds each image request the same way every time, calls the image model through
-[OpenRouter](https://openrouter.ai) (its only AI call), normalizes and caches the images, applies
+[OpenRouter](https://openrouter.ai) (which also removes backgrounds, its only other AI call), normalizes and caches the images, applies
 the quality gate, and tracks status, history and spend.
 
-It's BYOK: your OpenRouter key pays for the image model.
+It's BYOK: your OpenRouter key pays for the image model and for background removal.
 
 ## Install
 
@@ -87,8 +87,8 @@ disk. Your agent looks at the images to score them, so its own provider sees the
 
 ## Concepts
 
-* **Style**: a folder (`prompt.md`, `model.json`, `size.json`, `normalization.json`,
-  `quality.json`, `reference.png`) describing a look in general. Reusable across projects.
+* **Style**: a folder (`prompt.md`, `model.json`, `output.json`, `quality.json`,
+  `reference.png`) describing a look in general. Reusable across projects.
 * **Project**: a folder holding a copy of the style and everything drawn in it:
   * **elements**: things that recur and must look the same each time, either a `character`
     or a `background`, each with a reference image;
@@ -108,9 +108,23 @@ my_project/
   style/                    the project's copy of the style
   elements/<name>/          meta.json, prompt.md, sketch.png?, image.png
   key_art/                  prompt.md, elements.json, sketch.png?, image.png
-  boards/<board>/<scene>/   prompt.md, elements.json, sketch.png?, size.json?, image.png
+  boards/<board>/<scene>/   prompt.md, elements.json, sketch.png?, image.png
   .dejadrew/cache.sqlite    image cache, draw log, scores, spend
 ```
+
+`output.json` sets how images come out:
+
+| Setting | Effect |
+|---|---|
+| `width`, `height` | the exact size of the image: one the model can draw (see [MODELS.md](MODELS.md)), because nothing is ever resized or cropped; another size is an error |
+| `normalization` | pull stroke width and tones toward the style's `reference.png` |
+| `no_text` | forbid text in the image |
+| `bg_removal` | make the background transparent, for sprites, icons and stickers, with a model that costs about $0.01 per image; runs before normalization |
+| `weak_color` | what a transparent image is sent on as a reference, and the first panel it is scored from: a colour or `checkboard`; default `white` |
+| `strong_color` | the second panel it is scored from, where cut-out mistakes show: a colour the subject does not have; default `magenta` |
+
+The style's file sets the defaults. A board, a scene, an element or the key art can have its own
+`output.json` with only the settings it changes; the deepest one wins, setting by setting.
 
 ## Styles
 
@@ -118,10 +132,10 @@ The package comes with four ready-made styles, in [`dejadrew/styles/`](dejadrew/
 
 | Style | Look |
 |---|---|
-| [`middle_english_painted_margins`](dejadrew/styles/middle_english_painted_margins) | margin painting from an English psalter of about 1330: fine brown pen, worn body colour on bare vellum, odd sideways-looking people and one curling vine, 1536x1024 |
-| [`monochrome_sketch`](dejadrew/styles/monochrome_sketch) | delicate graphite pencil sketch on white, naturalist sketchbook style, 1280x720, normalized |
-| [`old_english_stitched_frieze`](dejadrew/styles/old_english_stitched_frieze) | embroidered frieze on bare linen after the Bayeux Tapestry: smooth flat shapes in navy, tan and brick red, no borders or lettering, 1280x720 |
-| [`soviet_poster`](dejadrew/styles/soviet_poster) | Soviet agitation poster of the 1920s-30s: flat black and vermilion on cream paper, brush contours, heavy hand-cut Russian slogans (text allowed; a scene that quotes none gets a short one), 1024x1536 |
+| [`middle_english_painted_margins`](dejadrew/styles/middle_english_painted_margins) | margin painting from an English psalter of about 1330: fine brown pen, worn body colour on bare vellum, odd sideways-looking people and one curling vine, 1248x832 |
+| [`monochrome_sketch`](dejadrew/styles/monochrome_sketch) | delicate graphite pencil sketch on white, naturalist sketchbook style, 1376x768, normalized |
+| [`old_english_stitched_frieze`](dejadrew/styles/old_english_stitched_frieze) | embroidered frieze on bare linen after the Bayeux Tapestry: smooth flat shapes in navy, tan and brick red, no borders or lettering, 1344x756 |
+| [`soviet_poster`](dejadrew/styles/soviet_poster) | Soviet agitation poster of the 1920s-30s: flat black and vermilion on cream paper, brush contours, heavy hand-cut Russian slogans (text allowed; a scene that quotes none gets a short one), 848x1264 |
 
 Pass its name to `create_project`, or have the agent build a new one (the `style-creation` guide).
 
@@ -130,10 +144,10 @@ Pass its name to `create_project`, or have the agent build a new one (the `style
 | Group | Tools |
 |---|---|
 | Guides | `get_guide` |
-| Style | `list_styles`, `get_style`, `create_style`, `measure`, `draw_style_sample` |
+| Style | `list_styles`, `get_style`, `create_style`, `draw_style_sample` |
 | Project | `create_project`, `set_key_art`, `add_element`, `add_board`, `add_scene`, `set_sketch`, `preview_request` |
 | Drawing | `draw_key_art`, `draw_element`, `draw_scene`, `edit_key_art`, `edit_element`, `edit_scene`, `restore_image`, `normalize` |
-| Quality | `check_quality`, `get_status`, `get_history` |
+| Quality | `view_image`, `check_quality`, `get_status`, `get_history` |
 
 ## Agent guides
 
@@ -152,7 +166,6 @@ also open them as `dejadrew://guide/<name>`. Their source is in [`dejadrew/rules
 
 ```bash
 python -m dejadrew serve                 # the MCP server, on stdio
-python -m dejadrew measure ref.png       # normalization constants for a style
 python -m dejadrew status my_project     # item states and spend
 python -m dejadrew key                   # store the OpenRouter key
 ```
@@ -165,14 +178,17 @@ The `dejadrew` command does the same as `python -m dejadrew`.
 dejadrew/            the package (see docs/architecture.md for each module)
   rules/             agent guides, served by get_guide
   styles/            ready-made styles, usable by name
+MODELS.md            the image models that work, with sizes and prices
 docs/
   architecture.md    how the server works inside
   spec.md            the design spec: abstractions, formats, tools, QC flow
 tests/
-  test_offline/      checks everything but the image call; free
+  test_offline/      checks everything but the model calls; free
   test_rules/        runs Claude Code to see whether it follows the guides; uses Claude usage
-  test_drawing/      draws one scene with the image model to compare request wordings; costs credit
-  test_normalization/  normalizes sample drawings into a before/after sheet; free
+  test_drawing/      draws one scene three times with every supported model, to compare models and request wordings; costs about $7
+  test_normalization/  normalizes ten near-style images per ready-made style into before/after sheets; free
+  test_background/   removes the background of forty tricky photos and paintings into before/after sheets; costs about $0.40
+  test_backdrops/    draws from cut-out references on four backdrops, to compare values of weak_color; costs about $5.80
 .claude-plugin/      the Claude Code plugin and the marketplace that lists it
 skills/dejadrew/     the plugin's skill, generated from dejadrew/rules/project.md
 scripts/plugin.py    generates the skill, checks versions and uv.lock

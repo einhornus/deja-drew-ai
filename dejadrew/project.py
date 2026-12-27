@@ -6,9 +6,9 @@
     <project>/key_art/prompt.md, elements.json
                                           optional; drawn after its elements,
                                           before any scene
-    <project>/boards/<board>/size.json    optional size override
-    <project>/boards/<board>/<scene>/prompt.md, elements.json, size.json?
+    <project>/boards/<board>/<scene>/prompt.md, elements.json
     every item folder: sketch.png? image.png?
+    every item and board folder: output.json?  overrides for the images below it
 
 A target is the path of a drawable item relative to the project:
 `key_art`, `elements/<name>` or `boards/<board>/<scene>`.
@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PIL import Image
 
+from . import sizes
 from . import style as styles
 from .config import STATE_DIR
 
@@ -121,14 +122,23 @@ def items(project_root: Path) -> list[Item]:
     return out
 
 
-def size(project_root: Path, style: styles.Style, it: Item) -> tuple[int, int]:
-    """Scene, then board, then style size.json. Elements and key art use the style size."""
-    if it.kind == "scene":
-        for folder in (it.dir, it.dir.parent):
-            file = folder / "size.json"
-            if file.is_file():
-                return styles.parse_size(read_json(file, {}), str(file))
-    return style.width, style.height
+def styled(project_root: Path, style: styles.Style, folder: Path) -> styles.Style:
+    """`style` with the output settings that apply to an image in `folder`.
+
+    Each setting comes from the deepest output.json that has it: the item's own, then its
+    board's (for a scene), then the style's.
+    """
+    try:
+        parts = folder.relative_to(project_root).parts
+    except ValueError:  # outside the project
+        return style
+    if not parts or parts[0] not in ("key_art", "elements", "boards"):
+        return style
+    top = 1 if parts[0] == "key_art" else 2  # `elements` and `boards` only hold folders
+    found = {}
+    for depth in range(top, len(parts) + 1):
+        found.update(styles.read_output(project_root.joinpath(*parts[:depth])))
+    return replace(style, **found)
 
 
 def summary(project_root: Path) -> dict:
@@ -184,11 +194,12 @@ def add_element(project_root: Path, name: str, kind: str, prompt: str) -> Item:
     return item(project_root, f"elements/{name}")
 
 
-def add_board(project_root: Path, name: str, width: int | None = None, height: int | None = None) -> Path:
-    """Create a board folder, with an optional size.json override."""
+def add_board(project_root: Path, name: str, **output) -> Path:
+    """Create a board folder. `output` holds overrides for its output.json; None leaves a setting alone."""
+    _check_size(project_root, output)
     folder = project_root / "boards" / slug(name, "board")
     folder.mkdir(parents=True, exist_ok=True)
-    _write_size(folder, width, height)
+    styles.write_output(folder, output)
     return folder
 
 
@@ -198,13 +209,13 @@ def add_scene(
     scene: str,
     prompt: str,
     elements: list[str],
-    width: int | None = None,
-    height: int | None = None,
+    **output,
 ) -> Item:
-    """Write a scene's prompt.md, elements.json and optional size.json.
+    """Write a scene's prompt.md and elements.json, and the overrides in `output` to its output.json.
 
     The board and every listed element must already exist.
     """
+    _check_size(project_root, output)
     board_dir = project_root / "boards" / slug(board, "board")
     if not board_dir.is_dir():
         raise ValueError(f"No board {board!r}. Add it with add_board.")
@@ -212,7 +223,7 @@ def add_scene(
     folder = board_dir / slug(scene, "scene")
     _write_prompt(folder, prompt)
     write_json(folder / "elements.json", names)
-    _write_size(folder, width, height)
+    styles.write_output(folder, output)
     return item(project_root, f"boards/{board}/{scene}")
 
 
@@ -232,10 +243,11 @@ def set_sketch(project_root: Path, target: str, image_path: str) -> Path | None:
 
 
 def read_tags(path: Path) -> dict[str, str]:
-    """PNG text chunks written by the server: input_hash, seed, normalized."""
+    """PNG text chunks written by the server: input_hash, seed, normalized, bg_removed."""
     try:
         with Image.open(path) as img:
-            return {k: img.info[k] for k in ("input_hash", "seed", "normalized") if isinstance(img.info.get(k), str)}
+            return {k: img.info[k] for k in ("input_hash", "seed", "normalized", "bg_removed")
+                    if isinstance(img.info.get(k), str)}
     except OSError:
         return {}
 
@@ -274,9 +286,9 @@ def _write_prompt(folder: Path, prompt: str) -> None:
     (folder / "prompt.md").write_text(prompt.strip() + "\n", encoding="utf-8")
 
 
-def _write_size(folder: Path, width: int | None, height: int | None) -> None:
-    if width is None and height is None:
-        return
-    if not width or not height or width <= 0 or height <= 0:
+def _check_size(project_root: Path, output: dict) -> None:
+    """Refuse half a size, and one the project's model cannot draw."""
+    if (output.get("width") is None) != (output.get("height") is None):
         raise ValueError("give both width and height, as positive integers")
-    write_json(folder / "size.json", {"width": width, "height": height})
+    if output.get("width") is not None:
+        sizes.native(styles.load(project_root / "style").model, output["width"], output["height"])

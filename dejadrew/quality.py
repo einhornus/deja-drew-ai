@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import guides, project, request
+from . import backdrop, guides, project, request
 from . import style as styles
 from .store import Store, geometric_mean
 
@@ -140,12 +140,15 @@ def brief(root: Path, style: styles.Style, it: project.Item) -> dict:
     found = criteria(root, style, it)
     if not found:
         return {"criteria": {}}
+    files = {Path(p) for value in found.values() for p in value["against"] if p.endswith(".png")}
+    see_through = any(p.is_file() and backdrop.see_through(p) for p in files)
     return {
         "how": "Score with get_guide(\"quality\"): read it now if its severity tables are not in view. Open the files "
                "in `against`. Take the criteria in the order listed. For each, walk its checklist in the guide and "
                "describe what you see in the image and in those files, list every deviation, and only then pick "
                "a score inside the band the deviations set. Stop at the first criterion under its threshold, "
-               "then call check_quality.",
+               "then call check_quality."
+               + (" Some of those files are transparent: open the images with view_image." if see_through else ""),
         "criteria": {name: {**value, "judge": guides.judge(name)} for name, value in found.items()},
     }
 
